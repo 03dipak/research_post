@@ -1,11 +1,15 @@
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 load_dotenv(PROJECT_ROOT / ".env")
+
+_HTTP_SCHEMES = frozenset({"http", "https"})
+_DB_SCHEMES = frozenset({"postgresql", "postgresql+psycopg"})
 
 
 class Settings(BaseSettings):
@@ -27,6 +31,10 @@ class Settings(BaseSettings):
     sqlite_db_path: Path = PROJECT_ROOT / "chat_history.db"
     database_url: str = ""
 
+    api_host: str = "127.0.0.1"
+    api_port: int = 8000
+    api_base_url: str = "http://127.0.0.1:8000"
+
     max_retries: int = 3
     max_react_iterations: int = 5
     max_call_tokens: int = 1024
@@ -44,10 +52,36 @@ class Settings(BaseSettings):
     def langfuse_enabled(self) -> bool:
         return bool(self.langfuse_secret_key and self.langfuse_public_key)
 
+    def validate_urls(self) -> None:
+        _check_http_url("API_BASE_URL", self.api_base_url, reject_wildcard=True)
+        if self.langfuse_enabled:
+            _check_http_url("LANGFUSE_BASE_URL", self.langfuse_base_url)
+        if self.search_mcp_enabled:
+            _check_http_url("SEARCH_MCP_URL", self.search_mcp_url)
+        if self.linkedin_mcp_enabled:
+            _check_http_url("LINKEDIN_MCP_URL", self.linkedin_mcp_url)
+        if self.database_url:
+            _check_db_url("DATABASE_URL", self.database_url)
+
+
+def _check_http_url(name: str, value: str, *, reject_wildcard: bool = False) -> None:
+    parsed = urlparse(value)
+    if parsed.scheme not in _HTTP_SCHEMES or not parsed.netloc:
+        raise ValueError(f"{name} must be a valid http(s) URL")
+    if reject_wildcard and parsed.hostname == "0.0.0.0":
+        raise ValueError(f"{name} must not use a wildcard bind address")
+
+
+def _check_db_url(name: str, value: str) -> None:
+    parsed = urlparse(value)
+    if parsed.scheme not in _DB_SCHEMES or not parsed.netloc:
+        raise ValueError(f"{name} must be a valid postgresql database URL")
+
 
 @lru_cache
 def get_settings() -> Settings:
     settings = Settings()
+    settings.validate_urls()
     if settings.langfuse_enabled:
         from langfuse import get_client
 

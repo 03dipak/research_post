@@ -1,10 +1,11 @@
 import json
-import os
 
 import httpx
 import streamlit as st
 
-API_BASE = os.getenv("API_BASE_URL", "http://127.0.0.1:8000")
+from research_post.config import get_settings
+
+API_BASE = get_settings().api_base_url
 
 
 def _api_client() -> httpx.Client:

@@ -87,10 +87,11 @@ async def post_message(thread_id: str, request: MessageRequest) -> StreamingResp
 def main() -> None:
     import uvicorn
 
+    settings = get_settings()
     uvicorn.run(
         "research_post.interfaces.api:app",
-        host="127.0.0.1",
-        port=8000,
+        host=settings.api_host,
+        port=settings.api_port,
         reload=False,
     )
 
