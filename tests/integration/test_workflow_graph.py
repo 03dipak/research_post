@@ -3,6 +3,7 @@ from langchain_core.messages import AIMessage
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.types import Command
 
+from research_post.memory.store import SqliteMemoryStore
 from research_post.services.publishing import FakePublisher
 from research_post.workflow.graph import build_workflow_graph
 from research_post.workflow.state import initial_workflow_state
@@ -24,7 +25,7 @@ async def test_approve_flow_marks_pending_then_publishes(tmp_path):
     async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
         await saver.setup()
         pub = FakePublisher()
-        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM(), publisher=pub)
+        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM(), publisher=pub, memory_store=SqliteMemoryStore(tmp_path/'mem.db'))
         config = {"configurable": {"thread_id": "t1"}}
         state = initial_workflow_state(user_id="u1", topic="LangGraph")
         chunks = await _run_until_interrupt(graph, config, state)
@@ -44,7 +45,7 @@ async def test_edit_then_approve_uses_edited_text(tmp_path):
     async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
         await saver.setup()
         pub = FakePublisher()
-        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM(), publisher=pub)
+        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM(), publisher=pub, memory_store=SqliteMemoryStore(tmp_path/'mem.db'))
         config = {"configurable": {"thread_id": "t2"}}
         await _run_until_interrupt(graph, config, initial_workflow_state(user_id="u1", topic="Topic"))
         await _run_until_interrupt(graph, config, Command(resume={"decision": "edit", "edited_draft": "Edited post", "feedback": "fix"}))
@@ -60,7 +61,7 @@ async def test_reject_routes_back_to_supervisor_and_writes_new_draft(tmp_path):
     db = tmp_path / "wf.db"
     async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
         await saver.setup()
-        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM(), publisher=FakePublisher())
+        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM(), publisher=FakePublisher(), memory_store=SqliteMemoryStore(tmp_path/'mem.db'))
         config = {"configurable": {"thread_id": "t3"}}
         await _run_until_interrupt(graph, config, initial_workflow_state(user_id="u1", topic="Topic"))
         chunks = [c async for c in graph.astream(Command(resume={"decision": "rejected", "feedback": "too generic"}), config, stream_mode="updates")]
@@ -80,13 +81,13 @@ async def test_restart_and_resume_from_sqlite_checkpoint(tmp_path):
 
     async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
         await saver.setup()
-        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM(), publisher=FakePublisher())
+        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM(), publisher=FakePublisher(), memory_store=SqliteMemoryStore(tmp_path/'mem.db'))
         await _run_until_interrupt(graph, config, state)
 
     async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
         await saver.setup()
         pub = FakePublisher()
-        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM(), publisher=pub)
+        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM(), publisher=pub, memory_store=SqliteMemoryStore(tmp_path/'mem.db'))
         resumed = await graph.aget_state(config)
         assert resumed.next
         [c async for c in graph.astream(Command(resume={"decision": "approved"}), config, stream_mode="updates")]

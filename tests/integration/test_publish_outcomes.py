@@ -3,6 +3,7 @@ from langchain_core.messages import AIMessage
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.types import Command
 
+from research_post.memory.store import SqliteMemoryStore
 from research_post.services.publishing import FakePublisher, PublishRejectedError
 from research_post.workflow.graph import build_workflow_graph
 from research_post.workflow.state import initial_workflow_state
@@ -40,7 +41,7 @@ async def test_approve_on_failed_draft_returns_to_approval_no_publish(tmp_path):
     async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
         await saver.setup()
         pub = FakePublisher()
-        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM("POST: ok"), publisher=pub)
+        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM("POST: ok"), publisher=pub, memory_store=SqliteMemoryStore(tmp_path/'mem.db'))
         config = {"configurable": {"thread_id": "t1"}}
         await _run_until_interrupt(graph, config, initial_workflow_state(user_id="u1", topic="Topic"))
 
@@ -67,7 +68,7 @@ async def test_timeout_after_pending_becomes_unknown_no_republish(tmp_path):
     async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
         await saver.setup()
         pub = _RaisingPublisher(TimeoutError("linkedin timeout"))
-        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM("POST: ok"), publisher=pub)
+        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM("POST: ok"), publisher=pub, memory_store=SqliteMemoryStore(tmp_path/'mem.db'))
         config = {"configurable": {"thread_id": "t2"}}
         await _run_until_interrupt(graph, config, initial_workflow_state(user_id="u1", topic="Topic"))
         await _resume(graph, config, {"decision": "approved"})
@@ -85,7 +86,7 @@ async def test_unrecognised_exception_after_pending_becomes_unknown(tmp_path):
     async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
         await saver.setup()
         pub = _RaisingPublisher(RuntimeError("weird"))
-        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM("POST: ok"), publisher=pub)
+        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM("POST: ok"), publisher=pub, memory_store=SqliteMemoryStore(tmp_path/'mem.db'))
         config = {"configurable": {"thread_id": "t3"}}
         await _run_until_interrupt(graph, config, initial_workflow_state(user_id="u1", topic="Topic"))
         await _resume(graph, config, {"decision": "approved"})
@@ -101,7 +102,7 @@ async def test_known_rejection_becomes_failed_not_unknown(tmp_path):
     async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
         await saver.setup()
         pub = _RaisingPublisher(PublishRejectedError("403 forbidden"))
-        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM("POST: ok"), publisher=pub)
+        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM("POST: ok"), publisher=pub, memory_store=SqliteMemoryStore(tmp_path/'mem.db'))
         config = {"configurable": {"thread_id": "t4"}}
         await _run_until_interrupt(graph, config, initial_workflow_state(user_id="u1", topic="Topic"))
         await _resume(graph, config, {"decision": "approved"})
@@ -118,7 +119,7 @@ async def test_value_error_after_pending_becomes_unknown(tmp_path):
     async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
         await saver.setup()
         pub = _RaisingPublisher(ValueError("bad json shape"))
-        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM("POST: ok"), publisher=pub)
+        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM("POST: ok"), publisher=pub, memory_store=SqliteMemoryStore(tmp_path/'mem.db'))
         config = {"configurable": {"thread_id": "t4b"}}
         await _run_until_interrupt(graph, config, initial_workflow_state(user_id="u1", topic="Topic"))
         await _resume(graph, config, {"decision": "approved"})
@@ -135,7 +136,7 @@ async def test_permission_error_after_pending_becomes_unknown(tmp_path):
     async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
         await saver.setup()
         pub = _RaisingPublisher(PermissionError("forbidden but unclear"))
-        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM("POST: ok"), publisher=pub)
+        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM("POST: ok"), publisher=pub, memory_store=SqliteMemoryStore(tmp_path/'mem.db'))
         config = {"configurable": {"thread_id": "t4c"}}
         await _run_until_interrupt(graph, config, initial_workflow_state(user_id="u1", topic="Topic"))
         await _resume(graph, config, {"decision": "approved"})
@@ -154,7 +155,7 @@ async def test_restart_while_pending_does_not_call_publisher(tmp_path):
     async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
         await saver.setup()
         pub = FakePublisher()
-        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM("POST: ok"), publisher=pub)
+        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM("POST: ok"), publisher=pub, memory_store=SqliteMemoryStore(tmp_path/'mem.db'))
         await _run_until_interrupt(graph, config, state)
         await graph.aupdate_state(
             config,
@@ -180,7 +181,7 @@ async def test_restart_while_pending_does_not_call_publisher(tmp_path):
     async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
         await saver.setup()
         pub2 = FakePublisher()
-        graph2 = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM("POST: ok"), publisher=pub2)
+        graph2 = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM("POST: ok"), publisher=pub2, memory_store=SqliteMemoryStore(tmp_path/'mem.db'))
         [c async for c in graph2.astream(None, config, stream_mode="updates")]
         final = await graph2.aget_state(config)
         assert final.values["status"] == "failed"

@@ -9,8 +9,13 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
+from research_post.memory.store import MemoryStore, SqliteMemoryStore
 from research_post.services.approval import apply_approval_decision
 from research_post.services.publishing import FakePublisher, Publisher, publish_approved_text
+from research_post.workflow.nodes.memory import (
+    load_memory_node,
+    save_memory_node,
+)
 from research_post.workflow.nodes.writer import write_draft
 from research_post.workflow.state import WorkflowState, mark_publish_pending
 
@@ -74,7 +79,16 @@ def output_guardrail_node(state: WorkflowState) -> dict[str, Any]:
     }
 
 
-def approval_node(state: WorkflowState) -> dict[str, Any] | Command:
+def _save_rejection_feedback(state: WorkflowState, *, store: MemoryStore, feedback: str) -> None:
+    from research_post.memory.store import save_feedback
+
+    try:
+        save_feedback(store, state["user_id"], topic=state.get("topic", ""), feedback=feedback, published=False)
+    except Exception:  # noqa: BLE001,S110
+        pass
+
+
+def approval_node(state: WorkflowState, *, store: MemoryStore) -> dict[str, Any] | Command:
     if state.get("status") == "failed":
         return {"next_action": "end"}
     guardrail = state.get("output_guardrail")
@@ -113,18 +127,23 @@ def approval_node(state: WorkflowState) -> dict[str, Any] | Command:
             }
         )
     else:
+        warning = (state.get("memory_context") or {}).get("warning")
+        msg = "Approve, edit, or reject the draft"
+        if warning:
+            msg = f"{msg}. Warning: {warning}"
         decision = interrupt(
             {
                 "type": "approval_required",
                 "draft": state.get("draft", ""),
                 "issues": [],
-                "message": "Approve, edit, or reject the draft",
+                "message": msg,
             }
         )
 
     kind = decision.get("decision")
     if kind in {"reject", "rejected"}:
         feedback = decision.get("feedback") or "rejected by human"
+        _save_rejection_feedback(state, store=store, feedback=feedback)
         next_count = state["retry_count"] + 1
         if next_count > state["max_retries"]:
             return {
@@ -236,6 +255,12 @@ def route_from_supervisor(state: WorkflowState) -> str:
     return "end"
 
 
+def route_after_load_memory(state: WorkflowState) -> str:
+    if state.get("status") == "failed" or state.get("next_action") == "end":
+        return "end"
+    return "supervisor"
+
+
 def route_after_approval(state: WorkflowState) -> str:
     if state.get("status") == "failed" or state.get("next_action") == "end":
         return "end"
@@ -258,16 +283,21 @@ def build_workflow_graph(
     checkpointer: AsyncSqliteSaver,
     llm: BaseChatModel,
     publisher: Publisher | None = None,
+    memory_store: MemoryStore | None = None,
 ):
     pub = publisher or FakePublisher()
+    store = memory_store or SqliteMemoryStore("memory.db")
     builder = StateGraph(WorkflowState)
+    builder.add_node("load_memory", partial(load_memory_node, store=store))
     builder.add_node("supervisor", supervisor_node)
     builder.add_node("writer", partial(writer_node, llm=llm))
     builder.add_node("output_guardrail", output_guardrail_node)
-    builder.add_node("approval", approval_node)
+    builder.add_node("approval", partial(approval_node, store=store))
     builder.add_node("mark_pending", mark_pending_node)
     builder.add_node("publish", partial(publish_node, publisher=pub))
-    builder.add_edge(START, "supervisor")
+    builder.add_node("save_memory", partial(save_memory_node, store=store))
+    builder.add_edge(START, "load_memory")
+    builder.add_conditional_edges("load_memory", route_after_load_memory, {"supervisor": "supervisor", "end": END})
     builder.add_conditional_edges(
         "supervisor",
         route_from_supervisor,
@@ -290,5 +320,6 @@ def build_workflow_graph(
         },
     )
     builder.add_edge("mark_pending", "publish")
-    builder.add_edge("publish", END)
+    builder.add_edge("publish", "save_memory")
+    builder.add_edge("save_memory", END)
     return builder.compile(checkpointer=checkpointer)

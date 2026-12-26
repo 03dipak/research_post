@@ -3,6 +3,7 @@ from langchain_core.messages import AIMessage
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.types import Command
 
+from research_post.memory.store import SqliteMemoryStore
 from research_post.services.publishing import FakePublisher
 from research_post.workflow.graph import build_workflow_graph
 from research_post.workflow.state import initial_workflow_state
@@ -41,7 +42,7 @@ async def test_rejection_budget_exhaustion_ends_failed_no_publish(tmp_path):
     async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
         await saver.setup()
         pub = FakePublisher()
-        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM(), publisher=pub)
+        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM(), publisher=pub, memory_store=SqliteMemoryStore(tmp_path/'mem.db'))
         config = {"configurable": {"thread_id": "t-reject"}}
         await _run_until_interrupt(graph, config, initial_workflow_state(user_id="u1", topic="Topic"))
 
@@ -68,7 +69,7 @@ async def test_failed_human_edit_returns_to_human_and_approve_refused(tmp_path):
     async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
         await saver.setup()
         pub = FakePublisher()
-        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM("POST: ok"), publisher=pub)
+        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM("POST: ok"), publisher=pub, memory_store=SqliteMemoryStore(tmp_path/'mem.db'))
         config = {"configurable": {"thread_id": "t-edit"}}
         await _run_until_interrupt(graph, config, initial_workflow_state(user_id="u1", topic="Topic", max_retries=3))
 
