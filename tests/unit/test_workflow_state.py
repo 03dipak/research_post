@@ -52,6 +52,14 @@ def test_can_retry_uses_shared_counter():
     assert can_retry(state) is False
 
 
+def _approved(state):
+    state["draft"] = "Final post text"
+    state["output_guardrail"] = {"passed": True, "issues": [], "checks": {"non_empty": True}}
+    state["approval"]["decision"] = "approved"
+    state["approval"]["approved_text"] = "Final post text"
+    return state
+
+
 def test_mark_publish_pending_requires_approved_text():
     state = initial_workflow_state(user_id="u1", topic="t")
     failed = mark_publish_pending(state, publish_attempt_id="attempt-1")
@@ -62,9 +70,7 @@ def test_mark_publish_pending_requires_approved_text():
 
 
 def test_mark_publish_pending_sets_pending_before_publish():
-    state = initial_workflow_state(user_id="u1", topic="t")
-    state["approval"]["decision"] = "approved"
-    state["approval"]["approved_text"] = "Final post text"
+    state = _approved(initial_workflow_state(user_id="u1", topic="t"))
 
     pending = mark_publish_pending(state, publish_attempt_id="attempt-1")
 
@@ -76,9 +82,7 @@ def test_mark_publish_pending_sets_pending_before_publish():
 
 
 def test_mark_publish_pending_blocks_double_publish_attempt():
-    state = initial_workflow_state(user_id="u1", topic="t")
-    state["approval"]["decision"] = "approved"
-    state["approval"]["approved_text"] = "Final post text"
+    state = _approved(initial_workflow_state(user_id="u1", topic="t"))
     state["publish"]["status"] = "pending"
     state["publish"]["publish_attempt_id"] = "attempt-1"
 

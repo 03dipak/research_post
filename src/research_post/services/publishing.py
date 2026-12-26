@@ -37,12 +37,20 @@ def _is_known_rejection(exc: Exception) -> bool:
 
 async def publish_approved_text(state: WorkflowState, *, publisher: Publisher) -> dict[str, Any]:
     approved_text = state["approval"].get("approved_text")
-    if state["approval"].get("decision") != "approved" or not approved_text:
+    draft = state.get("draft")
+    guardrail = state.get("output_guardrail")
+    if (
+        state["approval"].get("decision") != "approved"
+        or not approved_text
+        or approved_text != draft
+        or guardrail is None
+        or not guardrail.get("passed")
+    ):
         return {
             "status": "failed",
-            "error": "publish requires an approved_text",
+            "error": "publish requires approved draft that passed output guardrail",
             "next_action": "end",
-            "publish": {**state["publish"], "status": "failed", "error": "missing approved_text"},
+            "publish": {**state["publish"], "status": "failed", "error": "not approved"},
         }
     publish = state["publish"]
     if publish["status"] == "pending":

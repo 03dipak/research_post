@@ -42,6 +42,18 @@ def supervisor_node(state: WorkflowState) -> dict[str, Any]:
         return {"next_action": "end"}
     if state.get("error"):
         return _failed_result(state, str(state["error"]))
+    if state.get("publish", {}).get("status") == "pending":
+        return {
+            "status": "failed",
+            "error": "publish outcome unknown (timeout/unclear). Ask user to check LinkedIn; do not retry.",
+            "next_action": "pending_unknown",
+        }
+    if state.get("next_action") == "publish":
+        return {
+            "status": "failed",
+            "error": "invalid publish request: publish can only follow explicit approval",
+            "next_action": "invalid_publish",
+        }
     if state.get("revision_instructions") or not state.get("draft"):
         return {"status": "running", "error": None, "next_action": "writer"}
     return {"status": "running", "error": None, "next_action": "output_guardrail"}
@@ -215,42 +227,73 @@ def approval_node(state: WorkflowState, *, store: MemoryStore) -> dict[str, Any]
     }
 
 
-def mark_pending_node(state: WorkflowState) -> dict[str, Any]:
+def pending_unknown_node(state: WorkflowState) -> dict[str, Any]:
+    publish = state.get("publish", {})
+    return {
+        "status": "failed",
+        "error": "publish outcome unknown (timeout/unclear). Ask user to check LinkedIn; do not retry.",
+        "next_action": "end",
+        "publish": {
+            **publish,
+            "status": "unknown",
+            "error": "publish outcome unknown (timeout/unclear). Ask user to check LinkedIn; do not retry.",
+        },
+    }
+
+
+def invalid_publish_node(state: WorkflowState) -> dict[str, Any]:
+    return {
+        "status": "failed",
+        "error": "invalid publish request: publish can only follow explicit approval",
+        "next_action": "end",
+    }
+
+
+def mark_pending_node(
+    state: WorkflowState, *, authorized_dispatch_ids: set[str]
+) -> dict[str, Any]:
     if state.get("status") == "failed":
         return {"next_action": "end"}
     publish = state.get("publish", {})
     if publish.get("status") == "pending":
-        return {
-            "status": "failed",
-            "error": "publish outcome unknown (timeout/unclear). Ask user to check LinkedIn; do not retry.",
-            "next_action": "end",
-            "publish": {
-                **publish,
-                "status": "unknown",
-                "error": "publish outcome unknown (timeout/unclear). Ask user to check LinkedIn; do not retry.",
-            },
-        }
-    result = dict(mark_publish_pending(state, publish_attempt_id=uuid4().hex))
+        return pending_unknown_node(state)
+    attempt_id = uuid4().hex
+    result = dict(mark_publish_pending(state, publish_attempt_id=attempt_id))
     pub = result.get("publish")
     if isinstance(pub, dict) and pub.get("status") == "pending":
         pub["error"] = "__dispatch__"
+        authorized_dispatch_ids.add(attempt_id)
     return result
 
 
-async def publish_node(state: WorkflowState, *, publisher: Publisher) -> dict[str, Any]:
+async def publish_node(
+    state: WorkflowState, *, publisher: Publisher, authorized_dispatch_ids: set[str]
+) -> dict[str, Any]:
     if state.get("status") == "failed":
         return {"next_action": "end"}
+    publish = state.get("publish", {})
+    if publish.get("status") == "pending":
+        attempt_id = str(publish.get("publish_attempt_id") or "")
+        if publish.get("error") != "__dispatch__" or attempt_id not in authorized_dispatch_ids:
+            return pending_unknown_node(state)
     return await publish_approved_text(state, publisher=publisher)
 
 
 def route_from_supervisor(state: WorkflowState) -> str:
-    if state.get("status") == "failed" or state.get("next_action") == "end":
+    action = state.get("next_action")
+    if action == "pending_unknown":
+        return "pending_unknown"
+    if action == "invalid_publish":
+        return "invalid_publish"
+    if state.get("status") == "failed" or action == "end":
         return "end"
-    if state.get("publish", {}).get("status") == "pending" or state.get("next_action") == "publish":
-        return "mark_pending"
-    if state.get("next_action") == "writer":
+    if state.get("publish", {}).get("status") == "pending":
+        return "pending_unknown"
+    if action == "publish":
+        return "invalid_publish"
+    if action == "writer":
         return "writer"
-    if state.get("next_action") == "output_guardrail":
+    if action == "output_guardrail":
         return "output_guardrail"
     return "end"
 
@@ -278,30 +321,49 @@ def route_after_output_guardrail(state: WorkflowState) -> str:
     return "approval"
 
 
+def route_after_mark_pending(state: WorkflowState) -> str:
+    publish = state.get("publish", {})
+    if publish.get("status") == "pending" and state.get("next_action") == "publish":
+        return "publish"
+    if publish.get("status") == "unknown":
+        return "save_memory"
+    return "end"
+
+
 def build_workflow_graph(
     *,
     checkpointer: AsyncSqliteSaver,
     llm: BaseChatModel,
     publisher: Publisher | None = None,
     memory_store: MemoryStore | None = None,
+    interrupt_before: list[str] | None = None,
 ):
     pub = publisher or FakePublisher()
     store = memory_store or SqliteMemoryStore("memory.db")
+    authorized_dispatch_ids: set[str] = set()
     builder = StateGraph(WorkflowState)
     builder.add_node("load_memory", partial(load_memory_node, store=store))
     builder.add_node("supervisor", supervisor_node)
     builder.add_node("writer", partial(writer_node, llm=llm))
     builder.add_node("output_guardrail", output_guardrail_node)
     builder.add_node("approval", partial(approval_node, store=store))
-    builder.add_node("mark_pending", mark_pending_node)
-    builder.add_node("publish", partial(publish_node, publisher=pub))
+    builder.add_node("mark_pending", partial(mark_pending_node, authorized_dispatch_ids=authorized_dispatch_ids))
+    builder.add_node("publish", partial(publish_node, publisher=pub, authorized_dispatch_ids=authorized_dispatch_ids))
+    builder.add_node("pending_unknown", pending_unknown_node)
+    builder.add_node("invalid_publish", invalid_publish_node)
     builder.add_node("save_memory", partial(save_memory_node, store=store))
     builder.add_edge(START, "load_memory")
     builder.add_conditional_edges("load_memory", route_after_load_memory, {"supervisor": "supervisor", "end": END})
     builder.add_conditional_edges(
         "supervisor",
         route_from_supervisor,
-        {"writer": "writer", "output_guardrail": "output_guardrail", "mark_pending": "mark_pending", "end": END},
+        {
+            "writer": "writer",
+            "output_guardrail": "output_guardrail",
+            "pending_unknown": "pending_unknown",
+            "invalid_publish": "invalid_publish",
+            "end": END,
+        },
     )
     builder.add_edge("writer", "output_guardrail")
     builder.add_conditional_edges(
@@ -319,7 +381,9 @@ def build_workflow_graph(
             "end": END,
         },
     )
-    builder.add_edge("mark_pending", "publish")
+    builder.add_conditional_edges("mark_pending", route_after_mark_pending, {"publish": "publish", "save_memory": "save_memory", "end": END})
     builder.add_edge("publish", "save_memory")
+    builder.add_edge("pending_unknown", "save_memory")
+    builder.add_edge("invalid_publish", END)
     builder.add_edge("save_memory", END)
-    return builder.compile(checkpointer=checkpointer)
+    return builder.compile(checkpointer=checkpointer, interrupt_before=interrupt_before)
