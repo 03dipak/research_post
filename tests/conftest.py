@@ -1,11 +1,14 @@
 import aiosqlite
+import pytest
 import pytest_asyncio
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
+from research_post.services import chat_titles
 from research_post.services.chat_titles import ensure_titles_table
+from research_post.workflow import chat_graph
 from research_post.workflow.chat_graph import build_graph
 
 
@@ -19,6 +22,13 @@ class FakeLLM(BaseChatModel):
         return ChatResult(
             generations=[ChatGeneration(message=AIMessage(content=f"echo: {last}"))]
         )
+
+
+@pytest.fixture(autouse=True)
+def no_real_llm(monkeypatch):
+    fake = FakeLLM()
+    monkeypatch.setattr(chat_graph, "make_llm", lambda settings=None: fake)
+    monkeypatch.setattr(chat_titles, "make_llm", lambda settings=None: fake)
 
 
 @pytest_asyncio.fixture
