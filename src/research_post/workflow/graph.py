@@ -342,7 +342,7 @@ def route_after_mark_pending(state: WorkflowState) -> str:
 def research_choice_node(state: WorkflowState) -> dict[str, Any] | Command:
     research = state.get("research") or {}
     if research.get("status") != "no_sources":
-        return {"next_action": "writer"}
+        return {"next_action": "supervisor"}
     decision = interrupt(
         {
             "type": "research_no_sources",
@@ -356,14 +356,17 @@ def research_choice_node(state: WorkflowState) -> dict[str, Any] | Command:
     if choice == "continue":
         warnings = research.get("warnings")
         existing = list(warnings) if isinstance(warnings, list) else []
+        merged = [*existing]
+        if "NO VERIFIED SOURCES warning shown at approval" not in merged:
+            merged.append("NO VERIFIED SOURCES warning shown at approval")
         return {
             "status": "running",
             "error": None,
-            "next_action": "writer",
+            "next_action": "supervisor",
             "research": {
                 **research,
                 "status": "no_sources",
-                "warnings": [*existing, "NO VERIFIED SOURCES warning shown at approval"],
+                "warnings": merged,
             },
         }
     return {"status": "failed", "error": "invalid no-sources choice", "next_action": "end"}
@@ -417,7 +420,11 @@ def build_workflow_graph(
         },
     )
     builder.add_conditional_edges("research", route_after_research, {"research_choice": "research_choice", "supervisor": "supervisor"})
-    builder.add_conditional_edges("research_choice", lambda s: "end" if s.get("status") == "failed" or s.get("next_action") == "end" else "writer", {"writer": "writer", "end": END})
+    builder.add_conditional_edges(
+        "research_choice",
+        lambda s: "end" if s.get("status") == "failed" or s.get("next_action") == "end" else "supervisor",
+        {"supervisor": "supervisor", "end": END},
+    )
     builder.add_edge("writer", "output_guardrail")
     builder.add_conditional_edges(
         "output_guardrail",

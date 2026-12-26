@@ -313,7 +313,39 @@ async def test_no_sources_resume_does_not_search_again_after_restart(tmp_path):
             memory_store=SqliteMemoryStore(tmp_path / "mem.db"),
             research_handlers={"tavily": tavily},
         )
-        [c async for c in graph.astream(Command(resume={"choice": "continue"}), config, stream_mode="updates")]
+        chunks = [c async for c in graph.astream(Command(resume={"choice": "continue"}), config, stream_mode="updates")]
         final = await graph.aget_state(config)
     assert calls["n"] == 3  # resume did not search again
     assert final.values["research"]["status"] == "no_sources"
+    assert any("NO VERIFIED SOURCES" in w for w in final.values["research"]["warnings"])
+    node_names = [name for chunk in chunks for name in chunk]
+    assert "research" not in node_names
+
+def test_decide_sees_deduped_capped_data_not_raw():
+    seen = {}
+
+    def tavily(q):
+        # returns duplicates and extra results
+        return [
+            ok_result("tavily", "https://a.com/1", "A1", "raw1"),
+            ok_result("tavily", "https://a.com/1", "A1-dup", "raw1dup"),
+            ok_result("tavily", "https://a.com/2", "A2", "raw2"),
+        ]
+
+    def llm(state):
+        seen["sources"] = list(state["sources"])
+        seen["collected"] = list(state["collected"])
+        seen["warnings"] = list(state["warnings"])
+        return ("enough", "summary https://a.com/1 https://a.com/2")
+
+    out = run_research(
+        topic="t",
+        enabled_sources=["tavily"],
+        pasted_links=[],
+        handlers={"tavily": tavily},
+        llm=llm,
+    )
+    assert [s["url"] for s in seen["sources"]] == ["https://a.com/1", "https://a.com/2"]
+    assert [s["url"] for s in seen["collected"]] == ["https://a.com/1", "https://a.com/2"]
+    assert any("DATA" in w for w in seen["warnings"])
+    assert out["status"] == "ok"
