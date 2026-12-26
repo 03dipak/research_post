@@ -15,19 +15,36 @@ from research_post.workflow.nodes.writer import write_draft
 from research_post.workflow.state import WorkflowState, mark_publish_pending
 
 
+def _failed_result(state: WorkflowState, error: str) -> dict[str, Any]:
+    return {
+        "status": "failed",
+        "error": error,
+        "next_action": "end",
+        "publish": {**state["publish"], "status": "failed", "error": error}
+        if state.get("publish", {}).get("status") == "pending"
+        else state.get("publish"),
+    }
+
+
 async def writer_node(state: WorkflowState, *, llm: BaseChatModel) -> dict[str, Any]:
+    if state.get("status") == "failed":
+        return {"next_action": "end"}
     return await write_draft(state, llm=llm)
 
 
 def supervisor_node(state: WorkflowState) -> dict[str, Any]:
+    if state.get("status") == "failed":
+        return {"next_action": "end"}
     if state.get("error"):
-        return {"status": "failed", "next_action": "end"}
+        return _failed_result(state, str(state["error"]))
     if state.get("revision_instructions") or not state.get("draft"):
-        return {"status": "running", "next_action": "writer"}
-    return {"status": "running", "next_action": "approval"}
+        return {"status": "running", "error": None, "next_action": "writer"}
+    return {"status": "running", "error": None, "next_action": "output_guardrail"}
 
 
 def output_guardrail_node(state: WorkflowState) -> dict[str, Any]:
+    if state.get("status") == "failed":
+        return {"next_action": "end"}
     issues: list[str] = []
     draft = (state.get("draft") or "").strip()
     if not draft:
@@ -35,14 +52,22 @@ def output_guardrail_node(state: WorkflowState) -> dict[str, Any]:
     passed = not issues
     result = {"passed": passed, "issues": issues, "checks": {"non_empty": bool(draft)}}
     if passed:
-        return {"output_guardrail": result, "status": "awaiting_approval", "next_action": "approval"}
+        return {
+            "output_guardrail": result,
+            "status": "awaiting_approval",
+            "next_action": "approval",
+            "error": None,
+        }
+
+    is_human_edit = state.get("approval", {}).get("decision") == "edit"
     return {
         "output_guardrail": result,
         "status": "awaiting_approval",
         "next_action": "approval",
+        "error": None,
         "approval": {
             **state["approval"],
-            "decision": "edit",
+            "decision": "edit" if is_human_edit else "guardrail_failed",
             "feedback": "; ".join(issues),
             "approved_text": None,
         },
@@ -50,8 +75,35 @@ def output_guardrail_node(state: WorkflowState) -> dict[str, Any]:
 
 
 def approval_node(state: WorkflowState) -> dict[str, Any] | Command:
+    if state.get("status") == "failed":
+        return {"next_action": "end"}
     guardrail = state.get("output_guardrail")
-    if guardrail and not guardrail.get("passed", False):
+    guardrail_failed = guardrail is not None and not guardrail["passed"]
+    decision_from_state = state.get("approval", {}).get("decision")
+
+    if guardrail_failed and decision_from_state == "guardrail_failed":
+        approval = state.get("approval", {})
+        feedback = approval.get("feedback") or "output guardrail failed"
+        next_count = state["retry_count"] + 1
+        if next_count > state["max_retries"]:
+            return {
+                "approval": {**state.get("approval", {}), "approved_text": None},
+                "retry_count": next_count,
+                "status": "failed",
+                "error": "retry budget exhausted",
+                "next_action": "end",
+            }
+        return {
+            "approval": {**state.get("approval", {}), "approved_text": None},
+            "revision_instructions": feedback,
+            "retry_count": next_count,
+            "status": "running",
+            "error": None,
+            "next_action": "supervisor",
+        }
+
+    if guardrail_failed:
+        assert guardrail is not None
         decision = interrupt(
             {
                 "type": "approval_required",
@@ -101,39 +153,76 @@ def approval_node(state: WorkflowState) -> dict[str, Any] | Command:
             "next_action": "supervisor",
         }
 
-    updates = apply_approval_decision(draft=state.get("draft", ""), decision=decision)
-    if updates.get("next_action") == "output_guardrail":
-        return updates
-    return updates
+    if kind == "approved":
+        if guardrail_failed:
+            return {
+                "status": "failed",
+                "error": "cannot approve a draft that failed output guardrail",
+                "next_action": "end",
+            }
+        return apply_approval_decision(draft=state.get("draft", ""), decision=decision)
+
+    if kind == "edit":
+        edited_draft = decision.get("edited_draft")
+        if not edited_draft or not str(edited_draft).strip():
+            return {
+                "draft": "",
+                "status": "running",
+                "error": None,
+                "next_action": "output_guardrail",
+                "approval": {
+                    **state.get("approval", {}),
+                    "decision": "edit",
+                    "feedback": "edited_draft is required for edit",
+                    "edited_draft": edited_draft,
+                    "approved_text": None,
+                },
+            }
+        return apply_approval_decision(draft=state.get("draft", ""), decision=decision)
+
+    return {
+        "status": "failed",
+        "error": f"unknown or invalid approval decision: {kind!r}",
+        "next_action": "end",
+    }
 
 
 def mark_pending_node(state: WorkflowState) -> dict[str, Any]:
+    if state.get("status") == "failed":
+        return {"next_action": "end"}
     return dict(mark_publish_pending(state, publish_attempt_id=uuid4().hex))
 
 
 async def publish_node(state: WorkflowState, *, publisher: Publisher) -> dict[str, Any]:
+    if state.get("status") == "failed":
+        return {"next_action": "end"}
     return await publish_approved_text(state, publisher=publisher)
 
 
 def route_from_supervisor(state: WorkflowState) -> str:
+    if state.get("status") == "failed" or state.get("next_action") == "end":
+        return "end"
     if state.get("next_action") == "writer":
         return "writer"
-    return "output_guardrail"
+    if state.get("next_action") == "output_guardrail":
+        return "output_guardrail"
+    return "end"
 
 
 def route_after_approval(state: WorkflowState) -> str:
+    if state.get("status") == "failed" or state.get("next_action") == "end":
+        return "end"
     action = state.get("next_action")
     if action == "publish":
         return "mark_pending"
     if action == "supervisor":
         return "supervisor"
-    return "output_guardrail"
+    if action == "output_guardrail":
+        return "output_guardrail"
+    return "end"
 
 
 def route_after_output_guardrail(state: WorkflowState) -> str:
-    guardrail = state.get("output_guardrail")
-    if guardrail and not guardrail.get("passed", False):
-        return "approval"
     return "approval"
 
 
@@ -152,10 +241,27 @@ def build_workflow_graph(
     builder.add_node("mark_pending", mark_pending_node)
     builder.add_node("publish", partial(publish_node, publisher=pub))
     builder.add_edge(START, "supervisor")
-    builder.add_conditional_edges("supervisor", route_from_supervisor, {"writer": "writer", "output_guardrail": "output_guardrail"})
+    builder.add_conditional_edges(
+        "supervisor",
+        route_from_supervisor,
+        {"writer": "writer", "output_guardrail": "output_guardrail", "end": END},
+    )
     builder.add_edge("writer", "output_guardrail")
-    builder.add_conditional_edges("output_guardrail", route_after_output_guardrail, {"approval": "approval"})
-    builder.add_conditional_edges("approval", route_after_approval, {"mark_pending": "mark_pending", "supervisor": "supervisor", "output_guardrail": "output_guardrail"})
+    builder.add_conditional_edges(
+        "output_guardrail",
+        route_after_output_guardrail,
+        {"approval": "approval", "supervisor": "supervisor", "end": END},
+    )
+    builder.add_conditional_edges(
+        "approval",
+        route_after_approval,
+        {
+            "mark_pending": "mark_pending",
+            "supervisor": "supervisor",
+            "output_guardrail": "output_guardrail",
+            "end": END,
+        },
+    )
     builder.add_edge("mark_pending", "publish")
     builder.add_edge("publish", END)
     return builder.compile(checkpointer=checkpointer)
