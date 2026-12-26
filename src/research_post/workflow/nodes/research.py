@@ -13,7 +13,7 @@ def build_research_wrapper(*, handlers=None, llm=None, settings=None):
     if handlers is None:
         handlers, warnings_seed = make_search_handlers(settings=settings)
 
-    def research_wrapper(state: WorkflowState, config: RunnableConfig | None = None) -> dict[str, Any]:
+    def research_wrapper(state: WorkflowState, config: RunnableConfig) -> dict[str, Any]:
         existing = state.get("research")
         if isinstance(existing, dict) and existing.get("status") in {"ok", "partial", "no_sources"} and not state.get("request_research"):
             return {}

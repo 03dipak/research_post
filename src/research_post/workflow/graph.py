@@ -33,7 +33,7 @@ def _failed_result(state: WorkflowState, error: str) -> dict[str, Any]:
     }
 
 
-async def writer_node(state: WorkflowState, config: RunnableConfig | None = None, *, llm: BaseChatModel) -> dict[str, Any]:
+async def writer_node(state: WorkflowState, config: RunnableConfig, *, llm: BaseChatModel) -> dict[str, Any]:
     if state.get("status") == "failed":
         return {"next_action": "end"}
     return await write_draft(state, llm=llm, config=config)
