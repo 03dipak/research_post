@@ -14,27 +14,26 @@ def mermaid_with_dark_nodes(graph: Any) -> str:
         lines.insert(1, "")
     out: list[str] = []
     seen: set[str] = set()
+    replacements = {
+        "default": "classDef default fill:#f2f0ff,color:#111,stroke:#555,line-height:1.4",
+        "first": "classDef first fill:#ffffff,color:#111,stroke:#555",
+        "last": "classDef last fill:#bfb6fc,color:#111,stroke:#555",
+    }
     for line in lines:
-        if line.startswith("classDef default"):
-            out.append("classDef default fill:#f2f0ff,color:#111,stroke:#555,line-height:1.4")
-            seen.add("default")
+        stripped = line.strip()
+        if stripped.startswith("classDef "):
+            name = stripped.split(None, 2)[1] if len(stripped.split()) > 1 else ""
+            if name in replacements:
+                if name not in seen:
+                    out.append(replacements[name])
+                    seen.add(name)
+                continue
+            if "color:" not in stripped:
+                stripped = stripped + ",color:#111,stroke:#555"
+            out.append(stripped)
             continue
-        if line.startswith("classDef first"):
-            out.append("classDef first fill:#ffffff,color:#111,stroke:#555")
-            seen.add("first")
-            continue
-        if line.startswith("classDef last"):
-            out.append("classDef last fill:#bfb6fc,color:#111,stroke:#555")
-            seen.add("last")
-            continue
-        if line.startswith("classDef ") and "color:" not in line:
-            line = line + ",color:#111,stroke:#555"
         out.append(line)
-    for name, default in [
-        ("default", "classDef default fill:#f2f0ff,color:#111,stroke:#555,line-height:1.4"),
-        ("first", "classDef first fill:#ffffff,color:#111,stroke:#555"),
-        ("last", "classDef last fill:#bfb6fc,color:#111,stroke:#555"),
-    ]:
+    for name, default in replacements.items():
         if name not in seen:
             out.append(default)
     return "\n".join(
