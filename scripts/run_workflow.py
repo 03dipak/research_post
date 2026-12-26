@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
+import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -22,13 +25,53 @@ from research_post.services.publishing import FakePublisher
 from research_post.workflow.graph import build_workflow_graph
 from research_post.workflow.state import initial_workflow_state
 
+_CURRENT_THREAD_ID: str | None = None
+
 
 def _prompt_choice(prompt: str, allowed: set[str]) -> str:
     while True:
-        value = input(prompt).strip().lower()
+        try:
+            value = input(prompt).strip().lower()
+        except EOFError:
+            print()
+            continue
         if value in allowed:
             return value
         print(f"choose one of: {', '.join(sorted(allowed))}")
+
+
+def _print_research(values: dict) -> None:
+    research = values.get("research") or {}
+    if not research:
+        print("\nResearch: not run")
+        return
+    print("\nResearch:")
+    print(f"- status: {research.get('status')}")
+    print(f"- sources: {[s.get('url') for s in research.get('sources', [])]}")
+    print(f"- warnings: {research.get('warnings') or []}")
+    print(f"- failed_sources: {research.get('failed_sources') or []}")
+
+
+def _edit_in_editor(initial_text: str) -> str | None:
+    editor = os.environ.get("EDITOR") or "nano"
+    fd, path = tempfile.mkstemp(prefix="research_post_draft_", suffix=".md")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(initial_text)
+        before = Path(path).read_text(encoding="utf-8")
+        subprocess.run([editor, path], check=False)
+        after = Path(path).read_text(encoding="utf-8")
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    if after == before:
+        return None
+    stripped = after.strip()
+    if not stripped:
+        return None
+    return after.rstrip()
 
 
 def _print_interrupt(payload: dict) -> None:
@@ -65,6 +108,8 @@ async def _run() -> int:
     thread_id = (args.thread_id or uuid4().hex).strip()
     if not thread_id:
         raise ValueError("thread_id must not be empty")
+    global _CURRENT_THREAD_ID
+    _CURRENT_THREAD_ID = thread_id
 
     config = workflow_trace_config(thread_id=thread_id, user_id=user_id, settings=settings)
     publisher = FakePublisher()  # FAKE publisher only; no real posting
@@ -101,6 +146,7 @@ async def _run() -> int:
     print(f"thread_id={thread_id}")
     print(f"user_id={user_id}")
     print("publisher=FakePublisher (no real posting)")
+    print(f"resume_command=uv run python scripts/run_workflow.py \"{topic}\" --user-id {user_id} --thread-id {thread_id}")
 
     async with AsyncSqliteSaver.from_conn_string(str(Path(args.db))) as saver:
         await saver.setup()
@@ -132,6 +178,8 @@ async def _run() -> int:
                     if "__interrupt__" in chunk:
                         payload = chunk["__interrupt__"][0].value
                         interrupted = payload if isinstance(payload, dict) else {"value": payload}
+                        current = await graph.aget_state(config)
+                        _print_research(current.values)
                         _print_interrupt(interrupted)
                 if interrupted is None:
                     break
@@ -139,16 +187,9 @@ async def _run() -> int:
 
         final = await graph.aget_state(config)
         values = final.values
-        research = values.get("research") or {}
+        _print_research(values)
         print("\n== Result ==")
         print(f"status={values.get('status')}")
-        if research:
-            print(f"research_status={research.get('status')}")
-            print(f"sources={[s.get('url') for s in research.get('sources', [])]}")
-            for w in research.get("warnings") or []:
-                print(f"- warning: {w}")
-            for f in research.get("failed_sources") or []:
-                print(f"- failed_source: {f}")
         print(f"publish={values.get('publish')}")
         if values.get("error"):
             print(f"error={values.get('error')}")
@@ -162,23 +203,37 @@ def _decision_for_interrupt(payload: object) -> dict:
         choice = _prompt_choice("No verified sources. Choose [fail/continue]: ", {"fail", "continue"})
         return {"choice": choice}
     if kind == "approval_required":
-        choice = _prompt_choice("Decision [approve/edit/reject]: ", {"approve", "edit", "reject"})
-        if choice == "approve":
-            return {"decision": "approved"}
-        if choice == "reject":
-            feedback = input("Rejection feedback: ").strip() or "rejected"
-            return {"decision": "rejected", "feedback": feedback}
-        edited = input("Edited draft (single line; leave empty to cancel edit): ").strip()
-        if not edited:
-            return {"decision": "rejected", "feedback": "edit cancelled"}
-        feedback = input("Edit feedback (optional): ").strip()
-        return {"decision": "edit", "edited_draft": edited, "feedback": feedback or None}
+        while True:
+            choice = _prompt_choice("Decision [approve/edit/reject]: ", {"approve", "edit", "reject"})
+            if choice == "approve":
+                return {"decision": "approved"}
+            if choice == "reject":
+                feedback = input("Rejection feedback: ").strip() or "rejected"
+                return {"decision": "rejected", "feedback": feedback}
+            edited = _edit_in_editor(str(data.get("draft") or ""))
+            if edited is None:
+                print("Edit cancelled (unchanged or empty).")
+                continue
+            feedback = input("Edit feedback (optional): ").strip()
+            return {"decision": "edit", "edited_draft": edited, "feedback": feedback or None}
     return {"decision": "rejected", "feedback": "unknown interrupt"}
 
 
 def main() -> None:
+    thread_id = None
     try:
+        # peek thread id for clean Ctrl+C message
+        import sys
+        for i, arg in enumerate(sys.argv):
+            if arg == "--thread-id" and i + 1 < len(sys.argv):
+                thread_id = sys.argv[i + 1]
         raise SystemExit(asyncio.run(_run()))
+    except KeyboardInterrupt:
+        if thread_id:
+            print(f"\nInterrupted. Resume with: uv run python scripts/run_workflow.py \"<topic>\" --thread-id {thread_id}")
+        else:
+            print("\nInterrupted. Resume with the same --thread-id shown above.")
+        raise SystemExit(130)
     finally:
         flush_tracing(get_settings())
 
