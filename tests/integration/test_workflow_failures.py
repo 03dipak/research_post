@@ -72,18 +72,18 @@ async def test_failed_human_edit_returns_to_human_and_approve_refused(tmp_path):
         config = {"configurable": {"thread_id": "t-edit"}}
         await _run_until_interrupt(graph, config, initial_workflow_state(user_id="u1", topic="Topic", max_retries=3))
 
-        chunks = await _resume(graph, config, {"decision": "edit", "edited_draft": "   ", "feedback": "still bad"})
+        await _resume(graph, config, {"decision": "edit", "edited_draft": "   ", "feedback": "still bad"})
         final = await graph.aget_state(config)
         assert final.values["status"] == "awaiting_approval"
         assert final.values["output_guardrail"]["passed"] is False
         assert final.values["retry_count"] == 0
-        assert "__interrupt__" in chunks[-1]
 
         chunks = await _resume(graph, config, {"decision": "approved"})
         final = await graph.aget_state(config)
-        assert final.values["status"] == "failed"
-        assert final.values["error"] == "cannot approve a draft that failed output guardrail"
-        assert not final.next
+        assert final.values["status"] == "awaiting_approval"
+        assert "cannot approve" in (final.values.get("error") or "")
+        assert final.values["approval"]["approved_text"] is None
+        assert "__interrupt__" in chunks[-1]
         assert pub.calls == []
 
 

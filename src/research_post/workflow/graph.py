@@ -155,11 +155,20 @@ def approval_node(state: WorkflowState) -> dict[str, Any] | Command:
 
     if kind == "approved":
         if guardrail_failed:
-            return {
-                "status": "failed",
-                "error": "cannot approve a draft that failed output guardrail",
-                "next_action": "end",
-            }
+            return Command(
+                update={
+                    "status": "awaiting_approval",
+                    "error": "cannot approve a draft that failed output guardrail; edit or reject",
+                    "next_action": "approval",
+                    "approval": {
+                        **state.get("approval", {}),
+                        "decision": "edit",
+                        "feedback": "cannot approve a draft that failed output guardrail; edit or reject",
+                        "approved_text": None,
+                    },
+                },
+                goto="approval",
+            )
         return apply_approval_decision(draft=state.get("draft", ""), decision=decision)
 
     if kind == "edit":
@@ -190,7 +199,23 @@ def approval_node(state: WorkflowState) -> dict[str, Any] | Command:
 def mark_pending_node(state: WorkflowState) -> dict[str, Any]:
     if state.get("status") == "failed":
         return {"next_action": "end"}
-    return dict(mark_publish_pending(state, publish_attempt_id=uuid4().hex))
+    publish = state.get("publish", {})
+    if publish.get("status") == "pending":
+        return {
+            "status": "failed",
+            "error": "publish outcome unknown (timeout/unclear). Ask user to check LinkedIn; do not retry.",
+            "next_action": "end",
+            "publish": {
+                **publish,
+                "status": "unknown",
+                "error": "publish outcome unknown (timeout/unclear). Ask user to check LinkedIn; do not retry.",
+            },
+        }
+    result = dict(mark_publish_pending(state, publish_attempt_id=uuid4().hex))
+    pub = result.get("publish")
+    if isinstance(pub, dict) and pub.get("status") == "pending":
+        pub["error"] = "__dispatch__"
+    return result
 
 
 async def publish_node(state: WorkflowState, *, publisher: Publisher) -> dict[str, Any]:
@@ -202,6 +227,8 @@ async def publish_node(state: WorkflowState, *, publisher: Publisher) -> dict[st
 def route_from_supervisor(state: WorkflowState) -> str:
     if state.get("status") == "failed" or state.get("next_action") == "end":
         return "end"
+    if state.get("publish", {}).get("status") == "pending" or state.get("next_action") == "publish":
+        return "mark_pending"
     if state.get("next_action") == "writer":
         return "writer"
     if state.get("next_action") == "output_guardrail":
@@ -244,7 +271,7 @@ def build_workflow_graph(
     builder.add_conditional_edges(
         "supervisor",
         route_from_supervisor,
-        {"writer": "writer", "output_guardrail": "output_guardrail", "end": END},
+        {"writer": "writer", "output_guardrail": "output_guardrail", "mark_pending": "mark_pending", "end": END},
     )
     builder.add_edge("writer", "output_guardrail")
     builder.add_conditional_edges(
