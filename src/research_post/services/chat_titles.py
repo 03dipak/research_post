@@ -4,7 +4,7 @@ import aiosqlite
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from src.graph import make_llm, message_text
+from research_post.workflow.chat_graph import make_llm, message_text
 
 DEFAULT_TITLE = "New Chat"
 

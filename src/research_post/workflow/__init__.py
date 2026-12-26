@@ -1,4 +1,4 @@
-from src.workflow.state import (
+from research_post.workflow.state import (
     ApprovalDecision,
     ApprovalState,
     GuardrailResult,

@@ -1,7 +1,7 @@
 from langchain_core.messages import AIMessage
 
-from src.config import Settings
-from src.graph import (
+from research_post.config import Settings
+from research_post.workflow.chat_graph import (
     list_thread_ids,
     load_messages,
     make_llm,

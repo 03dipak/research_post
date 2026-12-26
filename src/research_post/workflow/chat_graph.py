@@ -10,7 +10,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from pydantic import SecretStr
 
-from src.config import Settings, get_settings
+from research_post.config import Settings, get_settings
 
 
 def message_text(message: BaseMessage | object) -> str:

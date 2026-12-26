@@ -39,13 +39,13 @@ Two terminals: start the backend first, then the frontend.
 ## Run backend (FastAPI)
 
 ```bash
-uv run uvicorn src.api:app --host 127.0.0.1 --port 8000 --reload
+uv run uvicorn research_post.interfaces.api:app --host 127.0.0.1 --port 8000 --reload
 ```
 
 Or:
 
 ```bash
-uv run python -m src.api
+uv run python -m research_post.interfaces.api
 ```
 
 Endpoints: `/health`, `POST /threads`, `GET /threads` (ids + titles), `GET /threads/{thread_id}/messages`, `POST /threads/{thread_id}/messages` (SSE `event: token` / `event: title`).
@@ -55,7 +55,7 @@ Meaningful first messages get an automatic 3–6 word session title (stored in `
 ## Run frontend (Streamlit)
 
 ```bash
-uv run streamlit run src/ui/__init__.py --server.address 127.0.0.1 --server.port 8501
+uv run streamlit run src/research_post/interfaces/streamlit_app.py --server.address 127.0.0.1 --server.port 8501
 ```
 
 Open `http://127.0.0.1:8501`. Set `API_BASE_URL` if the backend runs on another host/port.

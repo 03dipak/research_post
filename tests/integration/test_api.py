@@ -4,8 +4,8 @@ from httpx import ASGITransport
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
-from src.api import app
-from src.graph import build_graph
+from research_post.interfaces.api import app
+from research_post.workflow.chat_graph import build_graph
 from tests.conftest import FakeLLM
 
 

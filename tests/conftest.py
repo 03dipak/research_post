@@ -5,8 +5,8 @@ from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
-from src.graph import build_graph
-from src.titles import ensure_titles_table
+from research_post.services.chat_titles import ensure_titles_table
+from research_post.workflow.chat_graph import build_graph
 
 
 class FakeLLM(BaseChatModel):

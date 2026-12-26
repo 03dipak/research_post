@@ -47,8 +47,9 @@ target-version = "py312"
 
 [tool.mypy]
 python_version = "3.12"
-mypy_path = "."
+mypy_path = "src"
 explicit_package_bases = true
+packages = ["research_post", "tests"]
 
 [dependency-groups]
 dev = [

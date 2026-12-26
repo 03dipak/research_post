@@ -4,7 +4,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
-from src.titles import (
+from research_post.services.chat_titles import (
     DEFAULT_TITLE,
     ensure_titles_table,
     generate_title,

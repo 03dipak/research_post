@@ -8,9 +8,15 @@ from fastapi.responses import StreamingResponse
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from pydantic import BaseModel
 
-from src.config import get_settings
-from src.graph import build_graph, list_thread_ids, load_messages, message_text, stream_reply
-from src.titles import ensure_titles_table, get_titles, maybe_generate_title
+from research_post.config import get_settings
+from research_post.services.chat_titles import ensure_titles_table, get_titles, maybe_generate_title
+from research_post.workflow.chat_graph import (
+    build_graph,
+    list_thread_ids,
+    load_messages,
+    message_text,
+    stream_reply,
+)
 
 
 class MessageRequest(BaseModel):
@@ -81,4 +87,13 @@ async def post_message(thread_id: str, request: MessageRequest) -> StreamingResp
 def main() -> None:
     import uvicorn
 
-    uvicorn.run("src.api:app", host="127.0.0.1", port=8000, reload=False)
+    uvicorn.run(
+        "research_post.interfaces.api:app",
+        host="127.0.0.1",
+        port=8000,
+        reload=False,
+    )
+
+
+if __name__ == "__main__":
+    main()
