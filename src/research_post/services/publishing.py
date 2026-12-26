@@ -32,12 +32,7 @@ UNKNOWN_PUBLISH_MESSAGE = (
 
 
 def _is_known_rejection(exc: Exception) -> bool:
-    if isinstance(exc, PublishRejectedError):
-        return True
-    status = getattr(exc, "status_code", None) or getattr(exc, "status", None)
-    if status in {400, 401, 403, 404, 422}:
-        return True
-    return isinstance(exc, (ValueError, PermissionError))
+    return isinstance(exc, PublishRejectedError)
 
 
 async def publish_approved_text(state: WorkflowState, *, publisher: Publisher) -> dict[str, Any]:

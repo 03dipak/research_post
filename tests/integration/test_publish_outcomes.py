@@ -113,6 +113,40 @@ async def test_known_rejection_becomes_failed_not_unknown(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_value_error_after_pending_becomes_unknown(tmp_path):
+    db = tmp_path / "wf.db"
+    async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
+        await saver.setup()
+        pub = _RaisingPublisher(ValueError("bad json shape"))
+        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM("POST: ok"), publisher=pub)
+        config = {"configurable": {"thread_id": "t4b"}}
+        await _run_until_interrupt(graph, config, initial_workflow_state(user_id="u1", topic="Topic"))
+        await _resume(graph, config, {"decision": "approved"})
+        final = await graph.aget_state(config)
+        assert final.values["status"] == "failed"
+        assert final.values["publish"]["status"] == "unknown"
+        assert "Ask user to check LinkedIn" in (final.values["error"] or "")
+        assert len(pub.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_permission_error_after_pending_becomes_unknown(tmp_path):
+    db = tmp_path / "wf.db"
+    async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
+        await saver.setup()
+        pub = _RaisingPublisher(PermissionError("forbidden but unclear"))
+        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM("POST: ok"), publisher=pub)
+        config = {"configurable": {"thread_id": "t4c"}}
+        await _run_until_interrupt(graph, config, initial_workflow_state(user_id="u1", topic="Topic"))
+        await _resume(graph, config, {"decision": "approved"})
+        final = await graph.aget_state(config)
+        assert final.values["status"] == "failed"
+        assert final.values["publish"]["status"] == "unknown"
+        assert "Ask user to check LinkedIn" in (final.values["error"] or "")
+        assert len(pub.calls) == 1
+
+
+@pytest.mark.asyncio
 async def test_restart_while_pending_does_not_call_publisher(tmp_path):
     db = tmp_path / "wf.db"
     config = {"configurable": {"thread_id": "t5"}}
