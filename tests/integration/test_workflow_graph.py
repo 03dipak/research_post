@@ -1,0 +1,96 @@
+import pytest
+from langchain_core.messages import AIMessage
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from langgraph.types import Command
+
+from research_post.services.publishing import FakePublisher
+from research_post.workflow.graph import build_workflow_graph
+from research_post.workflow.state import initial_workflow_state
+
+
+class _FakeWriterLLM:
+    async def ainvoke(self, messages):
+        last = messages[-1].content
+        return AIMessage(content=f"POST: {last[:80]}")
+
+
+async def _run_until_interrupt(graph, config, state):
+    return [chunk async for chunk in graph.astream(state, config, stream_mode="updates")]
+
+
+@pytest.mark.asyncio
+async def test_approve_flow_marks_pending_then_publishes(tmp_path):
+    db = tmp_path / "wf.db"
+    async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
+        await saver.setup()
+        pub = FakePublisher()
+        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM(), publisher=pub)
+        config = {"configurable": {"thread_id": "t1"}}
+        state = initial_workflow_state(user_id="u1", topic="LangGraph")
+        chunks = await _run_until_interrupt(graph, config, state)
+        assert "__interrupt__" in chunks[-1]
+        [c async for c in graph.astream(Command(resume={"decision": "approved"}), config, stream_mode="updates")]
+        final = await graph.aget_state(config)
+        assert final.values["status"] == "completed"
+        assert final.values["approval"]["approved_text"].startswith("POST:")
+        assert final.values["publish"]["status"] == "published"
+        assert final.values["publish"]["publish_attempt_id"]
+        assert pub.calls == [{"text": final.values["approval"]["approved_text"], "user_id": "u1"}]
+
+
+@pytest.mark.asyncio
+async def test_edit_then_approve_uses_edited_text(tmp_path):
+    db = tmp_path / "wf.db"
+    async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
+        await saver.setup()
+        pub = FakePublisher()
+        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM(), publisher=pub)
+        config = {"configurable": {"thread_id": "t2"}}
+        await _run_until_interrupt(graph, config, initial_workflow_state(user_id="u1", topic="Topic"))
+        await _run_until_interrupt(graph, config, Command(resume={"decision": "edit", "edited_draft": "Edited post", "feedback": "fix"}))
+        [c async for c in graph.astream(Command(resume={"decision": "approved"}), config, stream_mode="updates")]
+        final = await graph.aget_state(config)
+        assert final.values["approval"]["approved_text"] == "Edited post"
+        assert pub.calls[0]["text"] == "Edited post"
+        assert final.values["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_reject_routes_back_to_supervisor_and_writes_new_draft(tmp_path):
+    db = tmp_path / "wf.db"
+    async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
+        await saver.setup()
+        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM(), publisher=FakePublisher())
+        config = {"configurable": {"thread_id": "t3"}}
+        await _run_until_interrupt(graph, config, initial_workflow_state(user_id="u1", topic="Topic"))
+        chunks = [c async for c in graph.astream(Command(resume={"decision": "rejected", "feedback": "too generic"}), config, stream_mode="updates")]
+        node_names = [name for chunk in chunks for name in chunk]
+        assert "supervisor" in node_names
+        assert "writer" in node_names
+        final = await graph.aget_state(config)
+        assert final.values["retry_count"] == 1
+        assert final.values["revision_instructions"] == "too generic"
+        assert "__interrupt__" in chunks[-1]
+
+@pytest.mark.asyncio
+async def test_restart_and_resume_from_sqlite_checkpoint(tmp_path):
+    db = tmp_path / "wf_resume.db"
+    config = {"configurable": {"thread_id": "resume-1"}}
+    state = initial_workflow_state(user_id="u1", topic="LangGraph")
+
+    async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
+        await saver.setup()
+        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM(), publisher=FakePublisher())
+        await _run_until_interrupt(graph, config, state)
+
+    async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
+        await saver.setup()
+        pub = FakePublisher()
+        graph = build_workflow_graph(checkpointer=saver, llm=_FakeWriterLLM(), publisher=pub)
+        resumed = await graph.aget_state(config)
+        assert resumed.next
+        [c async for c in graph.astream(Command(resume={"decision": "approved"}), config, stream_mode="updates")]
+        final = await graph.aget_state(config)
+        assert final.values["status"] == "completed"
+        assert final.values["publish"]["status"] == "published"
+        assert pub.calls and pub.calls[0]["text"] == final.values["approval"]["approved_text"]
