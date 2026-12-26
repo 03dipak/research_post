@@ -73,7 +73,9 @@ class WorkflowState(TypedDict):
     topic: str
     memory_context: dict[str, object]
     input_guardrail: InputGuardrailResult | None
-    research: ResearchState | None
+    research: dict[str, object] | None
+    research_config: dict[str, object] | None
+    request_research: bool
     draft: str
     revision_instructions: str | None
     review: ReviewVerdict | None
@@ -93,6 +95,7 @@ def initial_workflow_state(
     topic: str,
     memory_context: dict[str, object] | None = None,
     max_retries: int = MAX_RETRIES_DEFAULT,
+    research_config: dict[str, object] | None = None,
 ) -> WorkflowState:
     return {
         "user_id": user_id,
@@ -100,6 +103,8 @@ def initial_workflow_state(
         "memory_context": memory_context or {},
         "input_guardrail": None,
         "research": None,
+        "research_config": research_config,
+        "request_research": False,
         "draft": "",
         "revision_instructions": None,
         "review": None,

@@ -16,6 +16,7 @@ from research_post.workflow.nodes.memory import (
     load_memory_node,
     save_memory_node,
 )
+from research_post.workflow.nodes.research import build_research_wrapper
 from research_post.workflow.nodes.writer import write_draft
 from research_post.workflow.state import WorkflowState, mark_publish_pending
 
@@ -54,6 +55,12 @@ def supervisor_node(state: WorkflowState) -> dict[str, Any]:
             "error": "invalid publish request: publish can only follow explicit approval",
             "next_action": "invalid_publish",
         }
+    research = state.get("research")
+    needs_research = bool(state.get("request_research")) or (
+        state.get("research_config") is not None and research is None
+    )
+    if needs_research:
+        return {"status": "running", "error": None, "next_action": "research"}
     if state.get("revision_instructions") or not state.get("draft"):
         return {"status": "running", "error": None, "next_action": "writer"}
     return {"status": "running", "error": None, "next_action": "output_guardrail"}
@@ -291,6 +298,8 @@ def route_from_supervisor(state: WorkflowState) -> str:
         return "pending_unknown"
     if action == "publish":
         return "invalid_publish"
+    if action == "research":
+        return "research"
     if action == "writer":
         return "writer"
     if action == "output_guardrail":
@@ -330,6 +339,43 @@ def route_after_mark_pending(state: WorkflowState) -> str:
     return "end"
 
 
+def research_choice_node(state: WorkflowState) -> dict[str, Any] | Command:
+    research = state.get("research") or {}
+    if research.get("status") != "no_sources":
+        return {"next_action": "writer"}
+    decision = interrupt(
+        {
+            "type": "research_no_sources",
+            "message": "No verified sources. Choose fail or continue (unverified).",
+            "warnings": research.get("warnings", []),
+        }
+    )
+    choice = (decision or {}).get("choice")
+    if choice == "fail":
+        return {"status": "failed", "error": "no verified sources", "next_action": "end"}
+    if choice == "continue":
+        warnings = research.get("warnings")
+        existing = list(warnings) if isinstance(warnings, list) else []
+        return {
+            "status": "running",
+            "error": None,
+            "next_action": "writer",
+            "research": {
+                **research,
+                "status": "no_sources",
+                "warnings": [*existing, "NO VERIFIED SOURCES warning shown at approval"],
+            },
+        }
+    return {"status": "failed", "error": "invalid no-sources choice", "next_action": "end"}
+
+
+def route_after_research(state: WorkflowState) -> str:
+    research = state.get("research") or {}
+    if research.get("status") == "no_sources":
+        return "research_choice"
+    return "supervisor"
+
+
 def build_workflow_graph(
     *,
     checkpointer: AsyncSqliteSaver,
@@ -337,6 +383,8 @@ def build_workflow_graph(
     publisher: Publisher | None = None,
     memory_store: MemoryStore | None = None,
     interrupt_before: list[str] | None = None,
+    research_handlers: dict[str, Any] | None = None,
+    research_llm: Any = None,
 ):
     pub = publisher or FakePublisher()
     store = memory_store or SqliteMemoryStore("memory.db")
@@ -344,6 +392,8 @@ def build_workflow_graph(
     builder = StateGraph(WorkflowState)
     builder.add_node("load_memory", partial(load_memory_node, store=store))
     builder.add_node("supervisor", supervisor_node)
+    builder.add_node("research", build_research_wrapper(handlers=research_handlers, llm=research_llm))
+    builder.add_node("research_choice", research_choice_node)
     builder.add_node("writer", partial(writer_node, llm=llm))
     builder.add_node("output_guardrail", output_guardrail_node)
     builder.add_node("approval", partial(approval_node, store=store))
@@ -358,6 +408,7 @@ def build_workflow_graph(
         "supervisor",
         route_from_supervisor,
         {
+            "research": "research",
             "writer": "writer",
             "output_guardrail": "output_guardrail",
             "pending_unknown": "pending_unknown",
@@ -365,6 +416,8 @@ def build_workflow_graph(
             "end": END,
         },
     )
+    builder.add_conditional_edges("research", route_after_research, {"research_choice": "research_choice", "supervisor": "supervisor"})
+    builder.add_conditional_edges("research_choice", lambda s: "end" if s.get("status") == "failed" or s.get("next_action") == "end" else "writer", {"writer": "writer", "end": END})
     builder.add_edge("writer", "output_guardrail")
     builder.add_conditional_edges(
         "output_guardrail",

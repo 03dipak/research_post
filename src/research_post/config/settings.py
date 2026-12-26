@@ -39,6 +39,15 @@ class Settings(BaseSettings):
     max_react_iterations: int = 5
     max_call_tokens: int = 1024
 
+    tavily_api_key: str = ""
+    tavily_search_url: str = "https://api.tavily.com/search"
+    hn_search_url: str = "https://hn.algolia.com/api/v1/search"
+    hn_item_url_base: str = "https://news.ycombinator.com/item?id="
+    devto_search_url: str = "https://dev.to/api/articles"
+    tavily_enabled: bool = True
+    hn_enabled: bool = True
+    devto_enabled: bool = True
+
     search_mcp_enabled: bool = False
     linkedin_mcp_enabled: bool = False
     search_mcp_url: str = ""
@@ -54,6 +63,10 @@ class Settings(BaseSettings):
 
     def validate_urls(self) -> None:
         _check_http_url("API_BASE_URL", self.api_base_url, reject_wildcard=True)
+        _check_http_url("TAVILY_SEARCH_URL", self.tavily_search_url)
+        _check_http_url("HN_SEARCH_URL", self.hn_search_url)
+        _check_http_url("HN_ITEM_URL_BASE", self.hn_item_url_base)
+        _check_http_url("DEVTO_SEARCH_URL", self.devto_search_url)
         if self.langfuse_enabled:
             _check_http_url("LANGFUSE_BASE_URL", self.langfuse_base_url)
         if self.search_mcp_enabled:
