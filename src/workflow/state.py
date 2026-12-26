@@ -1,0 +1,181 @@
+from __future__ import annotations
+
+from typing import Literal, TypedDict
+
+MAX_RETRIES_DEFAULT = 3
+
+RunStatus = Literal[
+    "running",
+    "awaiting_approval",
+    "completed",
+    "input_rejected",
+    "failed",
+]
+ApprovalDecision = Literal["pending", "approved", "edit", "rejected"]
+PostStatus = Literal["not_started", "pending", "published", "failed", "unknown"]
+SupervisorRoute = Literal["research", "writer", "reviewer", "done"]
+NextAction = Literal[
+    "supervisor",
+    "research",
+    "writer",
+    "reviewer",
+    "output_guardrail",
+    "approval",
+    "publish",
+    "end",
+]
+
+
+class ResearchSource(TypedDict):
+    title: str
+    url: str
+    snippet: str
+
+
+class ResearchState(TypedDict):
+    outline: str
+    sources: list[ResearchSource]
+
+
+class ReviewVerdict(TypedDict):
+    passed: bool
+    issues: list[str]
+    summary: str
+
+
+class GuardrailResult(TypedDict):
+    passed: bool
+    issues: list[str]
+    checks: dict[str, bool]
+
+
+class InputGuardrailResult(TypedDict):
+    passed: bool
+    reason: str
+
+
+class ApprovalState(TypedDict):
+    decision: ApprovalDecision
+    feedback: str | None
+    edited_draft: str | None
+    approved_text: str | None
+
+
+class PublishState(TypedDict):
+    status: PostStatus
+    post_id: str | None
+    publish_attempt_id: str | None
+    error: str | None
+
+
+class WorkflowState(TypedDict):
+    user_id: str
+    topic: str
+    memory_context: dict[str, object]
+    input_guardrail: InputGuardrailResult | None
+    research: ResearchState | None
+    draft: str
+    revision_instructions: str | None
+    review: ReviewVerdict | None
+    output_guardrail: GuardrailResult | None
+    approval: ApprovalState
+    publish: PublishState
+    retry_count: int
+    max_retries: int
+    status: RunStatus
+    error: str | None
+    next_action: NextAction
+
+
+def initial_workflow_state(
+    *,
+    user_id: str,
+    topic: str,
+    memory_context: dict[str, object] | None = None,
+    max_retries: int = MAX_RETRIES_DEFAULT,
+) -> WorkflowState:
+    return {
+        "user_id": user_id,
+        "topic": topic,
+        "memory_context": memory_context or {},
+        "input_guardrail": None,
+        "research": None,
+        "draft": "",
+        "revision_instructions": None,
+        "review": None,
+        "output_guardrail": None,
+        "approval": {
+            "decision": "pending",
+            "feedback": None,
+            "edited_draft": None,
+            "approved_text": None,
+        },
+        "publish": {
+            "status": "not_started",
+            "post_id": None,
+            "publish_attempt_id": None,
+            "error": None,
+        },
+        "retry_count": 0,
+        "max_retries": max_retries,
+        "status": "running",
+        "error": None,
+        "next_action": "supervisor",
+    }
+
+
+def can_retry(state: WorkflowState) -> bool:
+    return state["retry_count"] < state["max_retries"]
+
+
+def record_revision(state: WorkflowState, *, instructions: str) -> WorkflowState:
+    """Count a revision attempt (not the first draft) and route back to Supervisor."""
+    next_count = state["retry_count"] + 1
+    if next_count > state["max_retries"]:
+        return {
+            **state,
+            "retry_count": next_count,
+            "status": "failed",
+            "error": "retry budget exhausted",
+            "next_action": "end",
+        }
+    return {
+        **state,
+        "retry_count": next_count,
+        "revision_instructions": instructions,
+        "status": "running",
+        "error": None,
+        "next_action": "supervisor",
+    }
+
+
+def mark_publish_pending(state: WorkflowState, *, publish_attempt_id: str) -> WorkflowState:
+    """Set pending in a dedicated step so it is checkpointed before LinkedIn call."""
+    approved_text = state["approval"].get("approved_text")
+    if state["approval"].get("decision") != "approved" or not approved_text:
+        return {
+            **state,
+            "status": "failed",
+            "error": "publish requires an approved_text",
+            "next_action": "end",
+        }
+    publish = state["publish"]
+    if publish["status"] == "pending":
+        return {
+            **state,
+            "status": "failed",
+            "error": "publish already pending; outcome unknown, ask user to check LinkedIn",
+            "publish": {**publish, "status": "unknown"},
+            "next_action": "end",
+        }
+    return {
+        **state,
+        "publish": {
+            **publish,
+            "status": "pending",
+            "publish_attempt_id": publish_attempt_id,
+            "error": None,
+        },
+        "status": "running",
+        "next_action": "publish",
+    }
