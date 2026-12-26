@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from langchain_core.runnables import RunnableConfig
+
 from research_post.research.graph import ResearchState, build_research_graph, make_search_handlers
 from research_post.workflow.state import WorkflowState
 
@@ -11,7 +13,7 @@ def build_research_wrapper(*, handlers=None, llm=None, settings=None):
     if handlers is None:
         handlers, warnings_seed = make_search_handlers(settings=settings)
 
-    def research_wrapper(state: WorkflowState) -> dict[str, Any]:
+    def research_wrapper(state: WorkflowState, config: RunnableConfig | None = None) -> dict[str, Any]:
         existing = state.get("research")
         if isinstance(existing, dict) and existing.get("status") in {"ok", "partial", "no_sources"} and not state.get("request_research"):
             return {}
@@ -38,7 +40,8 @@ def build_research_wrapper(*, handlers=None, llm=None, settings=None):
                 "sources": [],
                 "summary": None,
                 "status": "no_sources",
-            }
+            },
+            config=config,
         )
         return {"research": result}
 

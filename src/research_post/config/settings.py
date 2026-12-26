@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     api_port: int = 8000
     api_base_url: str = "http://127.0.0.1:8000"
 
+    default_user_id: str = "local-user"
+
     max_retries: int = 3
     max_react_iterations: int = 5
     max_call_tokens: int = 1024

@@ -6,6 +6,8 @@ from typing import Any, Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+from research_post.observability.tracing import observe_span
+
 MAX_RESULTS_PER_SOURCE = 5
 MAX_SOURCES = 5
 MAX_TOTAL_RESULTS = 5
@@ -51,7 +53,7 @@ class TooManyRequests(Exception):
 
 
 SearchHandler = Callable[[str], list[ResearchSource]]
-ResearchLLM = Callable[[ResearchState], tuple[str, str | None]]
+ResearchLLM = Callable[..., tuple[str, str | None]]
 
 
 def ok_result(source: str, url: str, title: str, text: str = "") -> ResearchSource:
@@ -96,7 +98,9 @@ def search_sources(
         while True:
             attempts += 1
             try:
-                results.extend(handlers[name](query))
+                with observe_span(f"search.{name}", metadata={"source": name, "attempt": attempts}):
+                    batch = handlers[name](query)
+                results.extend(batch)
                 break
             except TooManyRequests:
                 if attempts > 2:
@@ -141,8 +145,12 @@ def budget_node(state: ResearchState) -> dict[str, Any]:
     return {"action": "decide"}
 
 
-def decide_node(state: ResearchState, *, llm: ResearchLLM) -> dict[str, Any]:
-    action, summary = llm(state)
+def decide_node(state: ResearchState, *, llm: ResearchLLM, config: Any = None) -> dict[str, Any]:
+    with observe_span("llm.research.decide", metadata={"step": state.get("step", 0), "source_count": len(state.get("sources", []))}):
+        try:
+            action, summary = llm(state, config=config)
+        except TypeError:
+            action, summary = llm(state)
     has_results = bool(state.get("sources"))
     if action == "enough" and has_results:
         return {"action": "summarize", "summary": summary}
