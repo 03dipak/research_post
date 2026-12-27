@@ -16,6 +16,60 @@ from research_post.workflow.graph import build_workflow_graph
 from research_post.workflow.state import initial_workflow_state
 
 
+def test_decide_llm_is_called_and_query_built_from_topic():
+    calls = []
+
+    def llm(state, config=None):
+        calls.append((dict(state), config))
+        return ("search", None)
+
+    out = run_research(
+        topic="AI agents for LinkedIn research posts",
+        enabled_sources=["hn"],
+        pasted_links=[],
+        handlers={"hn": lambda q: []},
+        llm=llm,
+    )
+    assert len(calls) == 3
+    assert all(state["topic"] == "AI agents for LinkedIn research posts" for state, _ in calls)
+    assert out["search_queries"] == ["AI agents for LinkedIn research posts"] * 3
+    assert all("search query for topic" not in q.lower() for q in out["search_queries"])
+
+
+def test_source_reports_cover_ok_empty_and_failed():
+    called = []
+
+    def tavily(q):
+        called.append(("tavily", q))
+        return [ok_result("tavily", "https://tavily.com/1", "T1"), ok_result("tavily", "https://tavily.com/2", "T2")]
+
+    def hn(q):
+        called.append(("hn", q))
+        return []
+
+    def devto(q):
+        called.append(("devto", q))
+        raise SourceError("HTTP Error 403: Forbidden Bots")
+
+    out = run_research(
+        topic="AI agents for LinkedIn research posts",
+        enabled_sources=["tavily", "hn", "devto"],
+        pasted_links=[],
+        handlers={"tavily": tavily, "hn": hn, "devto": devto},
+        llm=lambda s: ("enough", "summary"),
+    )
+    assert [name for name, _ in called] == ["tavily", "hn", "devto"]
+    assert all(q == "AI agents for LinkedIn research posts" for _, q in called)
+    reports = {r["source"]: r for r in out["source_reports"]}
+    assert reports["tavily"] == {"source": "tavily", "status": "ok", "count": 2, "error": None}
+    assert reports["hn"] == {"source": "hn", "status": "empty", "count": 0, "error": None}
+    assert reports["devto"]["status"] == "failed"
+    assert reports["devto"]["count"] == 0
+    assert "HTTP Error 403: Forbidden Bots" in (reports["devto"]["error"] or "")
+    assert any("devto: HTTP Error 403: Forbidden Bots" in f for f in out["failed_sources"])
+    assert not any("hn:" in f for f in out["failed_sources"])
+
+
 def test_dedup_and_limit():
     results = [
         ok_result("tavily", "https://a.com/1", "A1"),

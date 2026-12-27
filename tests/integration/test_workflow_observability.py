@@ -1,6 +1,7 @@
 import pytest
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from langgraph.types import Command
 
 from research_post.memory.store import SqliteMemoryStore
 from research_post.observability.tracing import (
@@ -19,32 +20,42 @@ class FakeSpan:
         self.name = name
         self.metadata = metadata or {}
         self.updates = []
+        self.depth = 0
 
     def update(self, **kwargs):
         self.updates.append(kwargs)
 
 
 class FakeSpanCM:
-    def __init__(self, name, metadata=None, recorder=None):
+    def __init__(self, name, metadata=None, recorder=None, events=None):
         self.span = FakeSpan(name, metadata)
         self.recorder = recorder
+        self.events = events
 
     def __enter__(self):
+        if self.events is not None:
+            self.span.depth = len(self.events)
+            self.events.append(("enter", self.span.name))
         if self.recorder is not None:
             self.recorder.append(self.span)
         return self.span
 
     def __exit__(self, exc_type, exc, tb):
+        if self.events is not None:
+            self.events.append(("exit", self.span.name))
         return False
 
 
 class FakeLangfuse:
     def __init__(self):
         self.spans = []
+        self.events = []
         self.flushed = False
 
     def start_as_current_observation(self, **kwargs):
-        return FakeSpanCM(kwargs.get("name"), kwargs.get("metadata"), recorder=self.spans)
+        return FakeSpanCM(
+            kwargs.get("name"), kwargs.get("metadata"), recorder=self.spans, events=self.events
+        )
 
     def flush(self):
         self.flushed = True
@@ -101,15 +112,140 @@ async def test_workflow_emits_named_spans_and_keeps_session(monkeypatch, tmp_pat
     assert "search.tavily" in names
     assert "llm.research.decide" in names
     assert "llm.writer.draft" in names
-    # no memory/prompt content in metadata
+    approval = next(s for s in fake.spans if s.name == "node.approval")
+    paused_updates = [u for u in approval.updates if u.get("metadata", {}).get("status") == "paused"]
+    assert paused_updates
+    assert all(u.get("level") != "ERROR" for u in approval.updates)
+    assert all("paused" not in u.get("status_message", "") for u in approval.updates)
+
+    # spans nest: root > node.research > node.research.search > search.tavily
+    depths = {s.name: s.depth for s in fake.spans}
+    assert depths["workflow.run"] < depths["node.research"] < depths["node.research.search"] < depths["search.tavily"]
+    stack = []
+    for kind, name in fake.events:
+        if kind == "enter":
+            stack.append(name)
+        else:
+            assert stack.pop() == name
+    assert stack == []
+
+    # no memory/prompt/draft content in metadata or span updates
     for s in fake.spans:
-        blob = str(s.metadata)
-        assert "recent_posts" not in blob
-        assert "preferences" not in blob
-        assert "gsk_" not in blob
+        blobs = [str(s.metadata), *(str(u) for u in s.updates)]
+        for blob in blobs:
+            assert "recent_posts" not in blob
+            assert "preferences" not in blob
+            assert "memory_context" not in blob
+            assert "gsk_" not in blob
+            assert "approved_text" not in blob
+            assert "edited_draft" not in blob
+            assert "AI agents" not in blob
+            assert "POST" not in blob
         assert "draft" not in s.metadata
         assert "prompt" not in s.metadata
         assert "messages" not in s.metadata
+
+
+@pytest.mark.asyncio
+async def test_resume_emits_spans_without_repeating_research(monkeypatch, tmp_path):
+    reset_tracing_for_tests()
+    fake = FakeLangfuse()
+    monkeypatch.setattr("research_post.observability.tracing.get_langfuse_client", lambda settings=None: fake)
+    monkeypatch.setattr("research_post.observability.tracing.is_tracing_enabled", lambda settings=None: True)
+
+    search_calls = []
+
+    def tavily(query):
+        search_calls.append(query)
+        return [{"source": "tavily", "url": "https://example.com/a", "title": "A", "text": "t"}]
+
+    async with AsyncSqliteSaver.from_conn_string(str(tmp_path / "wf.db")) as saver:
+        await saver.setup()
+        graph = build_workflow_graph(
+            checkpointer=saver,
+            llm=FakeWriter(),
+            publisher=FakePublisher(),
+            memory_store=SqliteMemoryStore(tmp_path / "mem.db"),
+            research_handlers={"tavily": tavily},
+            research_llm=lambda state: ("enough", "summary https://example.com/a"),
+        )
+        config = workflow_trace_config(thread_id="thread-resume", user_id="user-r")
+        with bind_trace_context(user_id="user-r", session_id="thread-resume"):
+            with observe_root_run(name="workflow.run", user_id="user-r", session_id="thread-resume"):
+                first = [
+                    c
+                    async for c in graph.astream(
+                        initial_workflow_state(
+                            user_id="user-r", topic="topic", research_config={"enabled_sources": ["tavily"]}
+                        ),
+                        config,
+                        stream_mode="updates",
+                    )
+                ]
+            assert "__interrupt__" in first[-1]
+            with observe_root_run(name="workflow.run", user_id="user-r", session_id="thread-resume"):
+                [
+                    c
+                    async for c in graph.astream(
+                        Command(resume={"decision": "approved"}), config, stream_mode="updates"
+                    )
+                ]
+
+    assert search_calls == ["topic"]
+    names = [s.name for s in fake.spans]
+    assert names.count("workflow.run") == 2
+    assert "node.publish" in names
+    assert "node.save_memory" in names
+    assert names.count("node.research") == 1
+    assert names.count("node.writer") == 1
+    assert all("POST" not in str(s.metadata) and "POST" not in str(s.updates) for s in fake.spans)
+
+
+@pytest.mark.asyncio
+async def test_error_spans_record_exception_type_only(monkeypatch, tmp_path):
+    reset_tracing_for_tests()
+    fake = FakeLangfuse()
+    monkeypatch.setattr("research_post.observability.tracing.get_langfuse_client", lambda settings=None: fake)
+    monkeypatch.setattr("research_post.observability.tracing.is_tracing_enabled", lambda settings=None: True)
+
+    class FailingWriter:
+        async def ainvoke(self, messages, config=None):
+            raise RuntimeError("secret draft content must not be traced")
+
+    async with AsyncSqliteSaver.from_conn_string(str(tmp_path / "wf.db")) as saver:
+        await saver.setup()
+        graph = build_workflow_graph(
+            checkpointer=saver,
+            llm=FailingWriter(),
+            publisher=FakePublisher(),
+            memory_store=SqliteMemoryStore(tmp_path / "mem.db"),
+            research_handlers={"tavily": lambda q: [{"source": "tavily", "url": "https://example.com/a", "title": "A", "text": "t"}]},
+            research_llm=lambda state: ("enough", "summary https://example.com/a"),
+        )
+        config = workflow_trace_config(thread_id="thread-fail", user_id="user-f")
+        with (
+            bind_trace_context(user_id="user-f", session_id="thread-fail"),
+            observe_root_run(name="workflow.run", user_id="user-f", session_id="thread-fail"),
+            pytest.raises(RuntimeError, match="secret draft content must not be traced"),
+        ):
+            [
+                c
+                async for c in graph.astream(
+                    initial_workflow_state(
+                        user_id="user-f", topic="topic", research_config={"enabled_sources": ["tavily"]}
+                    ),
+                    config,
+                    stream_mode="updates",
+                )
+            ]
+
+    errors = [u for s in fake.spans for u in s.updates if u.get("level") == "ERROR"]
+    assert any(u.get("status_message") == "RuntimeError" for u in errors)
+    for s in fake.spans:
+        for u in s.updates:
+            assert "secret draft content" not in str(u)
+            assert "draft" not in str(u.get("metadata", {}))
+    reset_tracing_for_tests()
 
 
 @pytest.mark.asyncio

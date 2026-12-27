@@ -26,6 +26,13 @@ class ResearchSource(TypedDict):
     text: str
 
 
+class SourceReport(TypedDict):
+    source: str
+    status: Literal["ok", "empty", "failed"]
+    count: int
+    error: str | None
+
+
 class ResearchState(TypedDict):
     topic: str
     enabled_sources: list[str]
@@ -38,6 +45,7 @@ class ResearchState(TypedDict):
     search_queries: list[str]
     collected: list[ResearchSource]
     failed_sources: list[str]
+    source_reports: list[SourceReport]
     warnings: list[str]
     sources: list[ResearchSource]
     summary: str | None
@@ -90,29 +98,60 @@ def dedup_and_limit(results: list[ResearchSource]) -> list[ResearchSource]:
 
 def search_sources(
     enabled: list[str], handlers: dict[str, SearchHandler], query: str
-) -> tuple[list[ResearchSource], list[str]]:
+) -> tuple[list[ResearchSource], list[str], list[SourceReport]]:
     results: list[ResearchSource] = []
     failures: list[str] = []
+    reports: list[SourceReport] = []
     for name in enabled:
         attempts = 0
+        error: str | None = None
+        count = 0
         while True:
             attempts += 1
             try:
                 with observe_span(f"search.{name}", metadata={"source": name, "attempt": attempts}):
                     batch = handlers[name](query)
+                count = len(batch)
                 results.extend(batch)
                 break
-            except TooManyRequests:
+            except TooManyRequests as e:
                 if attempts > 2:
-                    failures.append(f"{name}: 429 too many requests (retries exhausted)")
+                    error = f"429 too many requests (retries exhausted): {e}"
+                    failures.append(f"{name}: {error}")
                     break
             except SourceError as e:
-                failures.append(f"{name}: {e}")
+                error = str(e)
+                failures.append(f"{name}: {error}")
                 break
             except Exception as e:  # noqa: BLE001
-                failures.append(f"{name}: {e}")
+                error = str(e)
+                failures.append(f"{name}: {error}")
                 break
-    return results, failures
+        status: Literal["ok", "empty", "failed"] = "failed" if error else ("ok" if count > 0 else "empty")
+        reports.append({"source": name, "status": status, "count": count, "error": error})
+    return results, failures, reports
+
+
+def summarize_source_reports(
+    enabled: list[str], reports: list[SourceReport]
+) -> list[SourceReport]:
+    out: list[SourceReport] = []
+    for name in enabled:
+        matching = [r for r in reports if r["source"] == name]
+        count = sum(r["count"] for r in matching)
+        errors = [r["error"] for r in matching if r["error"]]
+        status: Literal["ok", "empty", "failed"] = (
+            "failed" if errors and count == 0 else ("ok" if count > 0 else ("failed" if errors else "empty"))
+        )
+        out.append(
+            {
+                "source": name,
+                "status": status,
+                "count": count,
+                "error": "; ".join(dict.fromkeys(errors)) or None,
+            }
+        )
+    return out
 
 
 def sanitize_summary(summary: str | None, allowed_urls: set[str]) -> str | None:
@@ -156,16 +195,16 @@ def decide_node(state: ResearchState, *, llm: ResearchLLM, config: Any = None) -
         return {"action": "summarize", "summary": summary}
     if action == "enough" and not has_results:
         action = "search"
-    query = f"search query for topic: {state['topic']}"
-    return {"action": "search", "search_queries": [*state["search_queries"], query]}
+    return {"action": "search", "search_queries": [*state["search_queries"], state["topic"].strip()]}
 
 
 def search_node(state: ResearchState, *, handlers: dict[str, SearchHandler]) -> dict[str, Any]:
     query = state["search_queries"][-1] if state["search_queries"] else state["topic"]
-    results, failures = search_sources(state["enabled_sources"], handlers, query)
+    results, failures, reports = search_sources(state["enabled_sources"], handlers, query)
     return {
         "collected": [*state["collected"], *results],
         "failed_sources": [*state["failed_sources"], *failures],
+        "source_reports": [*state.get("source_reports", []), *reports],
         "step": state["step"] + 1,
         "action": "collect",
     }
@@ -273,10 +312,11 @@ def run_research(
             "elapsed_s": elapsed_s,
             "total_timeout_s": total_timeout_s,
             "action": "start",
-            "search_queries": [],
-            "collected": [],
-            "failed_sources": [],
-            "warnings": [],
+                "search_queries": [],
+                "collected": [],
+                "failed_sources": [],
+                "source_reports": [],
+                "warnings": [],
             "sources": [],
             "summary": None,
             "status": "no_sources",

@@ -22,6 +22,7 @@ from research_post.observability.tracing import (
     resolve_user_id,
     workflow_trace_config,
 )
+from research_post.research.graph import summarize_source_reports
 from research_post.services.publishing import FakePublisher
 from research_post.workflow.graph import build_workflow_graph
 from research_post.workflow.state import initial_workflow_state
@@ -49,6 +50,14 @@ def _print_research(values: dict) -> None:
     print("\nResearch:")
     print(f"- status: {research.get('status')}")
     print(f"- sources: {[s.get('url') for s in research.get('sources', [])]}")
+    reports = summarize_source_reports(
+        research.get("enabled_sources") or [], research.get("source_reports") or []
+    )
+    for report in reports:
+        line = f"- source {report['source']}: {report['status']} (count={report['count']})"
+        if report["error"]:
+            line += f" error={report['error']}"
+        print(line)
     print(f"- warnings: {research.get('warnings') or []}")
     print(f"- failed_sources: {research.get('failed_sources') or []}")
 

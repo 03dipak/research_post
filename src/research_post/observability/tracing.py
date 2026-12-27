@@ -348,37 +348,44 @@ def observe_span(
         logger.debug("langfuse span enter failed", exc_info=True)
         yield _Noop()
         return
-    try:
-        propagated = False
-        if resolved_user or resolved_session:
+
+    def _update_safe(**kwargs: Any) -> None:
+        try:
+            span.update(**kwargs)
+        except Exception:
+            logger.debug("langfuse span update failed", exc_info=True)
+
+    attr_cm = None
+    if resolved_user or resolved_session:
+        try:
+            attr_cm = propagate_attributes(user_id=resolved_user, session_id=resolved_session)
+            attr_cm.__enter__()
+        except Exception:
+            attr_cm = None
+            logger.debug("langfuse propagate_attributes failed", exc_info=True)
+
+    def _close_safe() -> None:
+        if attr_cm is not None:
             try:
-                with propagate_attributes(user_id=resolved_user, session_id=resolved_session):
-                    propagated = True
-                    yield span
+                attr_cm.__exit__(None, None, None)
             except Exception:
-                # If we already yielded to workflow, this is from inside workflow/span exit.
-                if propagated:
-                    raise
-                logger.debug("langfuse propagate_attributes failed", exc_info=True)
-        if not propagated:
-            yield span
-    except GraphInterrupt:
-        try:
-            span.update(metadata={**safe_meta, "status": "paused"})
-        except Exception:
-            logger.debug("langfuse span update failed", exc_info=True)
-        raise
-    except Exception as exc:
-        try:
-            span.update(level="ERROR", status_message=type(exc).__name__, metadata={"error_type": type(exc).__name__})
-        except Exception:
-            logger.debug("langfuse span update failed", exc_info=True)
-        raise
-    finally:
+                logger.debug("langfuse propagate_attributes exit failed", exc_info=True)
         try:
             cm.__exit__(None, None, None)
         except Exception:
             logger.debug("langfuse span exit failed", exc_info=True)
+
+    try:
+        yield span
+    except GraphInterrupt:
+        _update_safe(metadata={**safe_meta, "status": "paused"})
+        raise
+    except BaseException as exc:
+        if isinstance(exc, Exception):
+            _update_safe(level="ERROR", status_message=type(exc).__name__, metadata={"error_type": type(exc).__name__})
+        raise
+    finally:
+        _close_safe()
 
 
 def flush_tracing(settings: Settings | None = None) -> None:

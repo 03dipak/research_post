@@ -85,6 +85,35 @@ def test_tracing_off_is_noop(monkeypatch):
     flush_tracing(s)  # should not raise
 
 
+def test_span_context_failure_does_not_mask_source_error(monkeypatch):
+    reset_tracing_for_tests()
+    s = _settings(langfuse_secret_key="sk-lf-secret", langfuse_public_key="pk-lf-public")
+
+    class BadSpan:
+        def update(self, **kwargs):
+            raise RuntimeError("span update failed")
+
+    class BadSpanCM:
+        def __enter__(self):
+            return BadSpan()
+
+        def __exit__(self, exc_type, exc, tb):
+            raise RuntimeError("generator didn't stop after throw()")
+
+    class BadClient:
+        def start_as_current_observation(self, **kwargs):
+            return BadSpanCM()
+
+    monkeypatch.setattr("research_post.observability.tracing.get_langfuse_client", lambda settings=None: BadClient())
+    monkeypatch.setattr("research_post.observability.tracing.is_tracing_enabled", lambda settings=None: True)
+    with (
+        pytest.raises(RuntimeError, match="HTTP Error 403: Forbidden Bots"),
+        observe_span("search.devto", settings=s, metadata={"source": "devto"}, user_id="u", session_id="t"),
+    ):
+        raise RuntimeError("HTTP Error 403: Forbidden Bots")
+    reset_tracing_for_tests()
+
+
 def test_langfuse_failure_does_not_break(monkeypatch):
     reset_tracing_for_tests()
     s = _settings(langfuse_secret_key="sk-lf-secret", langfuse_public_key="pk-lf-public")
