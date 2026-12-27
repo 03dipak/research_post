@@ -3,6 +3,8 @@ from __future__ import annotations
 from typing import Literal, TypedDict
 
 MAX_RETRIES_DEFAULT = 3
+MAX_ANGLE_REJECTIONS_DEFAULT = 2
+ALLOWED_SUPERVISOR_ROUTES = frozenset({"research", "outline", "writer", "reviewer", "done"})
 
 RunStatus = Literal[
     "running",
@@ -11,17 +13,23 @@ RunStatus = Literal[
     "input_rejected",
     "failed",
 ]
-ApprovalDecision = Literal["pending", "approved", "edit", "rejected"]
+ApprovalDecision = Literal["pending", "approved", "edit", "rejected", "guardrail_failed"]
 PostStatus = Literal["not_started", "pending", "published", "failed", "unknown"]
-SupervisorRoute = Literal["research", "writer", "reviewer", "done"]
+SupervisorRoute = Literal["research", "outline", "writer", "reviewer", "done"]
 NextAction = Literal[
     "supervisor",
     "research",
+    "verified_sources",
+    "outline",
+    "angle_choice",
     "writer",
     "reviewer",
     "output_guardrail",
     "approval",
     "publish",
+    "pending_unknown",
+    "invalid_publish",
+    "invalid_route",
     "end",
 ]
 
@@ -68,6 +76,19 @@ class PublishState(TypedDict):
     error: str | None
 
 
+class OutlineAngle(TypedDict):
+    title: str
+    source_urls: list[str]
+    rationale: str
+
+
+class AcceptedOutline(TypedDict):
+    title: str
+    source_urls: list[str]
+    rationale: str
+    no_factual_claims: bool
+
+
 class WorkflowState(TypedDict):
     user_id: str
     topic: str
@@ -76,7 +97,15 @@ class WorkflowState(TypedDict):
     research: dict[str, object] | None
     research_config: dict[str, object] | None
     request_research: bool
+    verified_sources: bool | None
+    no_factual_claims: bool
+    angles: list[OutlineAngle]
+    accepted_outline: AcceptedOutline | None
+    angle_feedback: str | None
+    angle_reject_count: int
+    max_angle_rejections: int
     draft: str
+    draft_before_edit: str | None
     revision_instructions: str | None
     review: ReviewVerdict | None
     output_guardrail: GuardrailResult | None
@@ -95,6 +124,7 @@ def initial_workflow_state(
     topic: str,
     memory_context: dict[str, object] | None = None,
     max_retries: int = MAX_RETRIES_DEFAULT,
+    max_angle_rejections: int = MAX_ANGLE_REJECTIONS_DEFAULT,
     research_config: dict[str, object] | None = None,
 ) -> WorkflowState:
     return {
@@ -105,7 +135,15 @@ def initial_workflow_state(
         "research": None,
         "research_config": research_config,
         "request_research": False,
+        "verified_sources": None,
+        "no_factual_claims": False,
+        "angles": [],
+        "accepted_outline": None,
+        "angle_feedback": None,
+        "angle_reject_count": 0,
+        "max_angle_rejections": max_angle_rejections,
         "draft": "",
+        "draft_before_edit": None,
         "revision_instructions": None,
         "review": None,
         "output_guardrail": None,

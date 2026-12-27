@@ -7,13 +7,14 @@ from pydantic import SecretStr
 
 from research_post.config import Settings, get_settings
 
-Role = Literal["supervisor", "research", "writer", "reviewer", "guardrail", "main"]
+Role = Literal["supervisor", "research", "outline", "writer", "reviewer", "guardrail", "main"]
 
 
 def _model_for_role(settings: Settings, role: Role) -> tuple[str, str]:
     role_map = {
         "supervisor": ("groq", settings.groq_supervisor_model or settings.groq_main_model),
         "research": ("groq", settings.groq_research_model or settings.groq_main_model),
+        "outline": ("groq", settings.groq_supervisor_model or settings.groq_main_model),
         "writer": ("gemini", settings.gemini_writer_model or settings.gemini_main_model),
         "reviewer": ("gemini", settings.gemini_reviewer_model or settings.gemini_main_model),
         "guardrail": ("gemini", settings.gemini_guardrail_model or settings.gemini_main_model),

@@ -91,6 +91,21 @@ def _print_interrupt(payload: dict) -> None:
         for w in payload.get("warnings") or []:
             print(f"- warning: {w}")
         return
+    if kind == "angle_choice":
+        print("\nOutline angles:")
+        for i, angle in enumerate(payload.get("angles") or []):
+            print(f"[{i}] {angle.get('title')}")
+            print(f"    rationale: {angle.get('rationale')}")
+            print(f"    sources: {angle.get('source_urls')}")
+        issues = payload.get("issues") or []
+        if issues:
+            print("Issues:")
+            for issue in issues:
+                print(f"- {issue}")
+        feedback = payload.get("feedback")
+        if feedback:
+            print(f"Previous feedback: {feedback}")
+        return
     if kind == "approval_required":
         print("\nDraft:\n")
         print(payload.get("draft") or "")
@@ -99,6 +114,10 @@ def _print_interrupt(payload: dict) -> None:
             print("\nGuardrail issues:")
             for issue in issues:
                 print(f"- {issue}")
+        rejected = payload.get("rejected_edit")
+        if rejected:
+            print("\nRejected edit:\n")
+            print(rejected)
 
 
 async def _run() -> int:
@@ -124,6 +143,8 @@ async def _run() -> int:
     config = workflow_trace_config(thread_id=thread_id, user_id=user_id, settings=settings)
     publisher = FakePublisher()  # FAKE publisher only; no real posting
     llm = make_llm_for_role("writer", settings=settings)
+    outline_llm = make_llm_for_role("outline", settings=settings)
+    reviewer_llm = make_llm_for_role("reviewer", settings=settings)
     research_model = make_llm_for_role("research", settings=settings)
 
     def research_llm(state, config=None):
@@ -166,6 +187,8 @@ async def _run() -> int:
             publisher=publisher,
             memory_store=SqliteMemoryStore(args.memory_db),
             research_llm=research_llm,
+            outline_llm=outline_llm,
+            reviewer_llm=reviewer_llm,
         )
         with bind_trace_context(user_id=user_id, session_id=thread_id):
             state = await graph.aget_state(config)
@@ -213,6 +236,26 @@ def _decision_for_interrupt(payload: object) -> dict:
     if kind == "research_no_sources":
         choice = _prompt_choice("No verified sources. Choose [fail/continue]: ", {"fail", "continue"})
         return {"choice": choice}
+    if kind == "angle_choice":
+        while True:
+            choice = _prompt_choice("Angle decision [pick/reject]: ", {"pick", "reject"})
+            if choice == "pick":
+                angles = data.get("angles") or []
+                raw = input(f"Pick angle index [0-{max(0, len(angles) - 1)}]: ").strip()
+                try:
+                    index = int(raw)
+                except ValueError:
+                    print("invalid index")
+                    continue
+                if not (0 <= index < len(angles)):
+                    print("invalid index")
+                    continue
+                return {"decision": "accept", "angle_index": index}
+            feedback = input("Feedback for outline (required): ").strip()
+            if not feedback:
+                print("feedback required")
+                continue
+            return {"decision": "reject_all", "feedback": feedback}
     if kind == "approval_required":
         while True:
             choice = _prompt_choice("Decision [approve/edit/reject]: ", {"approve", "edit", "reject"})

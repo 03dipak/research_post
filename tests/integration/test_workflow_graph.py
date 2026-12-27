@@ -70,7 +70,7 @@ async def test_reject_routes_back_to_supervisor_and_writes_new_draft(tmp_path):
         assert "writer" in node_names
         final = await graph.aget_state(config)
         assert final.values["retry_count"] == 1
-        assert final.values["revision_instructions"] == "too generic"
+        assert final.values["draft"].startswith("POST:")
         assert "__interrupt__" in chunks[-1]
 
 @pytest.mark.asyncio

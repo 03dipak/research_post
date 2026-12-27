@@ -25,4 +25,4 @@ async def test_workflow_graph_contains_research_nodes(tmp_path):
         )
         nodes = set(graph.get_graph().nodes.keys())
     assert "research" in nodes
-    assert "research_choice" in nodes
+    assert "verified_sources" in nodes
