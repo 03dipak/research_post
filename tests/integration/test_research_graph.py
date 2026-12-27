@@ -70,6 +70,37 @@ def test_source_reports_cover_ok_empty_and_failed():
     assert not any("hn:" in f for f in out["failed_sources"])
 
 
+def test_devto_sends_honest_user_agent(monkeypatch):
+    import io
+    import json
+    import urllib.request
+
+    from research_post.config import get_settings
+    from research_post.research.graph import _devto_search
+
+    captured = []
+
+    class FakeResponse(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    def fake_urlopen(req, timeout=None):
+        captured.append((req.full_url, req.get_header("User-agent")))
+        return FakeResponse(json.dumps([{"url": "https://dev.to/a", "title": "A", "description": "d"}]).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    out = _devto_search("AI agents for LinkedIn research posts", get_settings())
+    assert len(out) == 1
+    assert len(captured) == 1
+    ua = captured[0][1] or ""
+    assert "research-post" in ua
+    assert "Mozilla" not in ua
+    assert "urllib" not in ua.lower()
+
+
 def test_dedup_and_limit():
     results = [
         ok_result("tavily", "https://a.com/1", "A1"),

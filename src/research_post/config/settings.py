@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     api_base_url: str = "http://127.0.0.1:8000"
 
     default_user_id: str = "local-user"
+    user_agent: str = "research-post/0.1 (+https://github.com/03dipak/research_post)"
 
     max_retries: int = 3
     max_react_iterations: int = 5

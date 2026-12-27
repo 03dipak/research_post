@@ -350,11 +350,17 @@ def _http_json(url: str, *, params: dict[str, Any] | None = None, payload: dict[
     import urllib.parse
     import urllib.request
 
+    from research_post.config import get_settings
+
     full = url
     if params:
         full = url + "?" + urllib.parse.urlencode(params)
     data = None
-    req_headers = {"Accept": "application/json", **(headers or {})}
+    req_headers = {
+        "Accept": "application/json",
+        "User-Agent": get_settings().user_agent,
+        **(headers or {}),
+    }
     if payload is not None:
         data = json.dumps(payload).encode()
         req_headers["Content-Type"] = "application/json"
