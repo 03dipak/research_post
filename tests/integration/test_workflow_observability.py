@@ -5,6 +5,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from research_post.memory.store import SqliteMemoryStore
 from research_post.observability.tracing import (
     bind_trace_context,
+    observe_root_run,
     reset_tracing_for_tests,
     workflow_trace_config,
 )
@@ -74,7 +75,9 @@ async def test_workflow_emits_named_spans_and_keeps_session(monkeypatch, tmp_pat
             research_llm=lambda state: ("enough", "summary https://example.com/a"),
         )
         config = workflow_trace_config(thread_id="thread-1", user_id="user-1")
-        with bind_trace_context(user_id="user-1", session_id="thread-1"):
+        with bind_trace_context(user_id="user-1", session_id="thread-1"), observe_root_run(
+            name="workflow.run", user_id="user-1", session_id="thread-1"
+        ):
             chunks = [c async for c in graph.astream(
                 initial_workflow_state(user_id="user-1", topic="topic", research_config={"enabled_sources": ["tavily"]}),
                 config,
@@ -83,6 +86,18 @@ async def test_workflow_emits_named_spans_and_keeps_session(monkeypatch, tmp_pat
         assert "__interrupt__" in chunks[-1]
 
     names = [s.name for s in fake.spans]
+    assert "workflow.run" in names
+    assert "node.load_memory" in names
+    assert "node.supervisor" in names
+    assert "node.research" in names
+    assert "node.writer" in names
+    assert "node.output_guardrail" in names
+    assert "node.approval" in names
+    assert "node.research.budget" in names
+    assert "node.research.search" in names
+    assert "node.research.collect" in names
+    assert "node.research.verify" in names
+    assert "node.research.summarize" in names
     assert "search.tavily" in names
     assert "llm.research.decide" in names
     assert "llm.writer.draft" in names
@@ -92,6 +107,9 @@ async def test_workflow_emits_named_spans_and_keeps_session(monkeypatch, tmp_pat
         assert "recent_posts" not in blob
         assert "preferences" not in blob
         assert "gsk_" not in blob
+        assert "draft" not in s.metadata
+        assert "prompt" not in s.metadata
+        assert "messages" not in s.metadata
 
 
 @pytest.mark.asyncio

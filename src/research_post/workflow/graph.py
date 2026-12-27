@@ -11,6 +11,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
 from research_post.memory.store import MemoryStore, SqliteMemoryStore
+from research_post.observability.tracing import traced_node
 from research_post.services.approval import apply_approval_decision
 from research_post.services.publishing import FakePublisher, Publisher, publish_approved_text
 from research_post.workflow.nodes.memory import (
@@ -33,7 +34,7 @@ def _failed_result(state: WorkflowState, error: str) -> dict[str, Any]:
     }
 
 
-async def writer_node(state: WorkflowState, config: RunnableConfig, *, llm: BaseChatModel) -> dict[str, Any]:
+async def writer_node(state: WorkflowState, config: RunnableConfig | None = None, *, llm: BaseChatModel) -> dict[str, Any]:
     if state.get("status") == "failed":
         return {"next_action": "end"}
     return await write_draft(state, llm=llm, config=config)
@@ -394,18 +395,18 @@ def build_workflow_graph(
     store = memory_store or SqliteMemoryStore("memory.db")
     authorized_dispatch_ids: set[str] = set()
     builder = StateGraph(WorkflowState)
-    builder.add_node("load_memory", partial(load_memory_node, store=store))
-    builder.add_node("supervisor", supervisor_node)
-    builder.add_node("research", build_research_wrapper(handlers=research_handlers, llm=research_llm))
-    builder.add_node("research_choice", research_choice_node)
-    builder.add_node("writer", partial(writer_node, llm=llm))
-    builder.add_node("output_guardrail", output_guardrail_node)
-    builder.add_node("approval", partial(approval_node, store=store))
-    builder.add_node("mark_pending", partial(mark_pending_node, authorized_dispatch_ids=authorized_dispatch_ids))
-    builder.add_node("publish", partial(publish_node, publisher=pub, authorized_dispatch_ids=authorized_dispatch_ids))
-    builder.add_node("pending_unknown", pending_unknown_node)
-    builder.add_node("invalid_publish", invalid_publish_node)
-    builder.add_node("save_memory", partial(save_memory_node, store=store))
+    builder.add_node("load_memory", traced_node("node.load_memory", partial(load_memory_node, store=store)))
+    builder.add_node("supervisor", traced_node("node.supervisor", supervisor_node))
+    builder.add_node("research", traced_node("node.research", build_research_wrapper(handlers=research_handlers, llm=research_llm)))
+    builder.add_node("research_choice", traced_node("node.research_choice", research_choice_node))
+    builder.add_node("writer", traced_node("node.writer", partial(writer_node, llm=llm)))
+    builder.add_node("output_guardrail", traced_node("node.output_guardrail", output_guardrail_node))
+    builder.add_node("approval", traced_node("node.approval", partial(approval_node, store=store)))
+    builder.add_node("mark_pending", traced_node("node.mark_pending", partial(mark_pending_node, authorized_dispatch_ids=authorized_dispatch_ids)))
+    builder.add_node("publish", traced_node("node.publish", partial(publish_node, publisher=pub, authorized_dispatch_ids=authorized_dispatch_ids)))
+    builder.add_node("pending_unknown", traced_node("node.pending_unknown", pending_unknown_node))
+    builder.add_node("invalid_publish", traced_node("node.invalid_publish", invalid_publish_node))
+    builder.add_node("save_memory", traced_node("node.save_memory", partial(save_memory_node, store=store)))
     builder.add_edge(START, "load_memory")
     builder.add_conditional_edges("load_memory", route_after_load_memory, {"supervisor": "supervisor", "end": END})
     builder.add_conditional_edges(

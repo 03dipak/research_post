@@ -18,6 +18,7 @@ from research_post.memory.store import SqliteMemoryStore
 from research_post.observability.tracing import (
     bind_trace_context,
     flush_tracing,
+    observe_root_run,
     resolve_user_id,
     workflow_trace_config,
 )
@@ -174,13 +175,14 @@ async def _run() -> int:
 
             while True:
                 interrupted: dict | None = None
-                async for chunk in graph.astream(stream_input, config, stream_mode="updates"):
-                    if "__interrupt__" in chunk:
-                        payload = chunk["__interrupt__"][0].value
-                        interrupted = payload if isinstance(payload, dict) else {"value": payload}
-                        current = await graph.aget_state(config)
-                        _print_research(current.values)
-                        _print_interrupt(interrupted)
+                with observe_root_run(name="workflow.run", settings=settings, user_id=user_id, session_id=thread_id, metadata={"component": "workflow"}):
+                    async for chunk in graph.astream(stream_input, config, stream_mode="updates"):
+                        if "__interrupt__" in chunk:
+                            payload = chunk["__interrupt__"][0].value
+                            interrupted = payload if isinstance(payload, dict) else {"value": payload}
+                            current = await graph.aget_state(config)
+                            _print_research(current.values)
+                            _print_interrupt(interrupted)
                 if interrupted is None:
                     break
                 stream_input = Command(resume=_decision_for_interrupt(interrupted))

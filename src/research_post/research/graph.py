@@ -6,7 +6,7 @@ from typing import Any, Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from research_post.observability.tracing import observe_span
+from research_post.observability.tracing import observe_span, traced_node
 
 MAX_RESULTS_PER_SOURCE = 5
 MAX_SOURCES = 5
@@ -233,13 +233,13 @@ def route_after_verify(state: ResearchState) -> str:
 
 def build_research_graph(*, handlers: dict[str, SearchHandler], llm: ResearchLLM | None = None):
     graph = StateGraph(ResearchState)
-    graph.add_node("budget", budget_node)
-    graph.add_node("decide", lambda s: decide_node(s, llm=llm or _default_llm))
-    graph.add_node("search", lambda s: search_node(s, handlers=handlers))
-    graph.add_node("collect", collect_node)
-    graph.add_node("verify", verify_node)
-    graph.add_node("summarize", summarize_node)
-    graph.add_node("no_sources", no_sources_node)
+    graph.add_node("budget", traced_node("node.research.budget", budget_node))
+    graph.add_node("decide", traced_node("node.research.decide", lambda s: decide_node(s, llm=llm or _default_llm)))
+    graph.add_node("search", traced_node("node.research.search", lambda s: search_node(s, handlers=handlers)))
+    graph.add_node("collect", traced_node("node.research.collect", collect_node))
+    graph.add_node("verify", traced_node("node.research.verify", verify_node))
+    graph.add_node("summarize", traced_node("node.research.summarize", summarize_node))
+    graph.add_node("no_sources", traced_node("node.research.no_sources", no_sources_node))
     graph.add_edge(START, "budget")
     graph.add_conditional_edges("budget", route_after_budget, {"decide": "decide", "verify": "verify", "no_sources": "no_sources"})
     graph.add_conditional_edges("decide", route_after_decide, {"search": "search", "verify": "verify"})

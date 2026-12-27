@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import asyncio
+import inspect
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
+from langchain_core.runnables import RunnableConfig
 from langfuse import Langfuse, propagate_attributes
+from langgraph.errors import GraphInterrupt
 
 from research_post.config import Settings, get_settings
 
@@ -156,6 +160,129 @@ def bind_trace_context(*, user_id: str | None, session_id: str | None) -> Iterat
         _CURRENT_USER_ID.reset(t1)
 
 
+def _safe_node_metadata(state: dict[str, Any], result: dict[str, Any] | None = None) -> dict[str, Any]:
+    meta: dict[str, Any] = {}
+    publish = state.get("publish") or {}
+    approval = state.get("approval") or {}
+    result = result or {}
+    research = result.get("research") or state.get("research") or {}
+    meta["status"] = result.get("status") or state.get("status")
+    next_action = result.get("next_action", state.get("next_action"))
+    if next_action is not None:
+        meta["next_action"] = next_action
+    if isinstance(publish, dict) and publish.get("status"):
+        meta["publish_status"] = publish.get("status")
+    if isinstance(approval, dict) and approval.get("decision"):
+        meta["approval_decision"] = approval.get("decision")
+    if isinstance(research, dict):
+        if research.get("status") is not None:
+            meta["research_status"] = research.get("status")
+        if isinstance(research.get("sources"), list):
+            meta["source_count"] = len(research["sources"])
+        if isinstance(research.get("failed_sources"), list):
+            meta["failed_source_count"] = len(research["failed_sources"])
+    if state.get("retry_count") is not None:
+        meta["retry_count"] = state.get("retry_count")
+    return {k: v for k, v in meta.items() if v is not None}
+
+
+@contextmanager
+def observe_root_run(
+    *,
+    name: str = "workflow.run",
+    settings: Settings | None = None,
+    user_id: str | None = None,
+    session_id: str | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> Iterator[None]:
+    """Root span for a run/resume invocation; never breaks workflow."""
+    with observe_span(name, settings=settings, metadata=metadata, user_id=user_id, session_id=session_id):
+        yield
+
+
+def traced_node(name: str, fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Wrap a LangGraph node to emit a safe span. No prompts/drafts/memory recorded."""
+
+    def _update(span: Any, state: dict[str, Any], result: Any = None, *, interrupted: bool = False, error: Exception | None = None) -> None:
+        meta = _safe_node_metadata(state if isinstance(state, dict) else {}, result if isinstance(result, dict) else {})
+        if interrupted:
+            meta["status"] = "paused"
+        payload: dict[str, Any] = {"metadata": meta}
+        if error is not None:
+            payload["level"] = "ERROR"
+            payload["status_message"] = type(error).__name__
+        try:
+            span.update(**payload)
+        except Exception:
+            logger.debug("langfuse node span update failed", exc_info=True)
+
+    params = inspect.signature(fn).parameters
+    takes_config = "config" in params
+
+    if asyncio.iscoroutinefunction(fn):
+        if takes_config:
+            async def _awrapped_with_config(state: dict[str, Any], config: RunnableConfig) -> Any:
+                with observe_span(name, metadata={"node": name}) as span:
+                    try:
+                        result = await fn(state, config)
+                    except GraphInterrupt:
+                        _update(span, state, interrupted=True)
+                        raise
+                    except Exception as exc:
+                        _update(span, state, error=exc)
+                        raise
+                    _update(span, state, result if isinstance(result, dict) else None)
+                    return result
+            awrapped: Callable[..., Any] = _awrapped_with_config
+        else:
+            async def _awrapped_no_config(state: dict[str, Any]) -> Any:
+                with observe_span(name, metadata={"node": name}) as span:
+                    try:
+                        result = await fn(state)
+                    except GraphInterrupt:
+                        _update(span, state, interrupted=True)
+                        raise
+                    except Exception as exc:
+                        _update(span, state, error=exc)
+                        raise
+                    _update(span, state, result if isinstance(result, dict) else None)
+                    return result
+            awrapped = _awrapped_no_config
+        awrapped.__name__ = getattr(fn, "__name__", name)
+        return awrapped
+
+    if takes_config:
+        def _wrapped_with_config(state: dict[str, Any], config: RunnableConfig) -> Any:
+            with observe_span(name, metadata={"node": name}) as span:
+                try:
+                    result = fn(state, config)
+                except GraphInterrupt:
+                    _update(span, state, interrupted=True)
+                    raise
+                except Exception as exc:
+                    _update(span, state, error=exc)
+                    raise
+                _update(span, state, result if isinstance(result, dict) else None)
+                return result
+        wrapped: Callable[..., Any] = _wrapped_with_config
+    else:
+        def _wrapped_no_config(state: dict[str, Any]) -> Any:
+            with observe_span(name, metadata={"node": name}) as span:
+                try:
+                    result = fn(state)
+                except GraphInterrupt:
+                    _update(span, state, interrupted=True)
+                    raise
+                except Exception as exc:
+                    _update(span, state, error=exc)
+                    raise
+                _update(span, state, result if isinstance(result, dict) else None)
+                return result
+        wrapped = _wrapped_no_config
+    wrapped.__name__ = getattr(fn, "__name__", name)
+    return wrapped
+
+
 @contextmanager
 def start_span(
     name: str,
@@ -222,14 +349,25 @@ def observe_span(
         yield _Noop()
         return
     try:
+        propagated = False
         if resolved_user or resolved_session:
             try:
                 with propagate_attributes(user_id=resolved_user, session_id=resolved_session):
+                    propagated = True
                     yield span
-                    return
             except Exception:
+                # If we already yielded to workflow, this is from inside workflow/span exit.
+                if propagated:
+                    raise
                 logger.debug("langfuse propagate_attributes failed", exc_info=True)
-        yield span
+        if not propagated:
+            yield span
+    except GraphInterrupt:
+        try:
+            span.update(metadata={**safe_meta, "status": "paused"})
+        except Exception:
+            logger.debug("langfuse span update failed", exc_info=True)
+        raise
     except Exception as exc:
         try:
             span.update(level="ERROR", status_message=type(exc).__name__, metadata={"error_type": type(exc).__name__})
