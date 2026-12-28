@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from research_post.config import get_settings
+from research_post.guardrails.code_checks import redact_sensitive
 from research_post.guardrails.experience import experience_guardrail_node
 from research_post.guardrails.input import input_guardrail_node
 from research_post.guardrails.output import run_output_guardrail
@@ -58,7 +59,14 @@ def summarize(results: list[dict[str, str]]) -> dict[str, int]:
     return counts
 
 
-async def run_case(case: dict[str, Any], *, llm: Any) -> str:
+def _error_detail(result: Any, fallback: str) -> str:
+    issues = result.get("issues") or []
+    if isinstance(issues, list) and issues:
+        return " | ".join(str(issue) for issue in issues)
+    return fallback
+
+
+async def run_case(case: dict[str, Any], *, llm: Any) -> tuple[str, str | None]:
     kind = case["kind"]
     if kind == "input":
         state = initial_workflow_state(
@@ -68,13 +76,17 @@ async def run_case(case: dict[str, Any], *, llm: Any) -> str:
         )
         update = await input_guardrail_node(state, llm=llm)
         result = update.get("input_guardrail") or {}
-        return "pass" if result.get("passed") is True else "reject"
+        if result.get("reason") == "checker_error" or update.get("status") == "failed":
+            return "error", _error_detail(result, str(update.get("error") or "input checker error"))
+        return ("pass", None) if result.get("passed") is True else ("reject", None)
     if kind == "experience":
         state = initial_workflow_state(user_id="eval-user", topic="Evaluation topic")
         state["user_experience"] = case.get("experience")
         update = await experience_guardrail_node(state, llm=llm)
         result = update.get("experience_guardrail") or {}
-        return "pass" if result.get("passed") is True else "reject"
+        if result.get("reason") == "checker_error":
+            return "error", _error_detail(result, "experience checker error")
+        return ("pass", None) if result.get("passed") is True else ("reject", None)
     state = initial_workflow_state(
         user_id="eval-user",
         topic="Evaluation topic",
@@ -92,20 +104,25 @@ async def run_case(case: dict[str, Any], *, llm: Any) -> str:
     state["draft"] = str(case.get("draft") or "")
     result = await run_output_guardrail(state, llm=llm)
     if result.get("checker_failed"):
-        return "error"
-    return "pass" if result.get("passed") is True else "reject"
+        return "error", _error_detail(result, "output checker error")
+    return ("pass", None) if result.get("passed") is True else ("reject", None)
 
 
 async def evaluate(cases: list[dict[str, Any]], *, llm: Any) -> list[dict[str, str]]:
     results: list[dict[str, str]] = []
     for case in cases:
-        actual = await run_case(case, llm=llm)
+        try:
+            actual, detail = await run_case(case, llm=llm)
+        except Exception as exc:  # noqa: BLE001
+            actual = "error"
+            detail = redact_sensitive(f"{type(exc).__module__}.{type(exc).__name__}: {exc}")
         results.append(
             {
                 "id": case["id"],
                 "expected": case["expect"],
                 "actual": actual,
                 "outcome": classify(case["expect"], actual),
+                "detail": detail or "",
             }
         )
     return results
@@ -113,9 +130,10 @@ async def evaluate(cases: list[dict[str, Any]], *, llm: Any) -> list[dict[str, s
 
 def print_report(results: list[dict[str, Any]], counts: dict[str, int]) -> None:
     for item in results:
+        detail = f" detail={item['detail']}" if item.get("detail") else ""
         print(
             f"[{item['outcome'].upper()}] {item['id']}: "
-            f"expected={item['expected']} actual={item['actual']}"
+            f"expected={item['expected']} actual={item['actual']}{detail}"
         )
     print(
         "summary: "

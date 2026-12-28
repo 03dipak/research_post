@@ -215,6 +215,7 @@ def output_code_check(
         checks["length"] = True
 
     hashtag_text = URL_RE.sub(" ", text)
+    hashtag_text = re.sub(r"(?m)^\s{0,3}#{1,6}\s+", "", hashtag_text)
     hashtags = HASHTAG_TOKEN_RE.findall(hashtag_text)
     hashtag_issues: list[str] = []
     if len(hashtags) > MAX_HASHTAGS:

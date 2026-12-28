@@ -845,3 +845,28 @@ async def test_p6_normal_run_llm_call_count(tmp_path):
     assert len(guardrail.calls) == 2
     assert research_calls + len(outline.calls) + len(writer.calls) + len(reviewer.calls) + len(guardrail.calls) == 7
     assert len(pub.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_p6_structural_headings_and_experience_prompt_rules():
+    llm = FakeGuardrailLLM([{"passed": True, "issues": []}])
+    update = await output_guardrail_node(
+        _output_state(
+            draft=(
+                "## Practical steps\n"
+                "Here is a quick overview:\n"
+                "- Plan the work.\n"
+                "- Review together.\n"
+                "- Share feedback."
+            ),
+            sources=[],
+            allowed_urls=[],
+            no_factual_claims=True,
+        ),
+        llm=llm,
+    )
+    assert update["output_guardrail"]["passed"] is True
+    system_prompt = llm.calls[0][0].content
+    assert "Headings" in system_prompt
+    assert "list introductions" in system_prompt
+    assert "must use it naturally" in system_prompt

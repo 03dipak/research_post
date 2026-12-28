@@ -45,3 +45,18 @@ async def test_write_draft_uses_revision_instructions():
     out = await write_draft(state, llm=llm)
     assert "old draft" in out["draft"]
     assert "shorter and clearer" in out["draft"]
+
+
+@pytest.mark.asyncio
+async def test_write_draft_requires_natural_use_of_user_experience():
+    llm = _FakeChatModel()
+    state = initial_workflow_state(user_id="u1", topic="Data careers")
+    state["user_experience"] = "as data engg"
+    await write_draft(state, llm=llm)
+    system_prompt = llm.calls[0][0].content
+    user_prompt = llm.calls[0][1].content
+    assert "must use it naturally" in system_prompt
+    assert "Do not invent" in system_prompt
+    assert "MUST be used naturally" in user_prompt
+    assert "do not invent extra experience" in user_prompt
+    assert "as data engg" in user_prompt
