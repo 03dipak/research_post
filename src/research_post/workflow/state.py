@@ -105,6 +105,7 @@ class WorkflowState(TypedDict):
     angle_reject_count: int
     max_angle_rejections: int
     draft: str
+    draft_written: bool
     draft_before_edit: str | None
     revision_instructions: str | None
     review: ReviewVerdict | None
@@ -143,6 +144,7 @@ def initial_workflow_state(
         "angle_reject_count": 0,
         "max_angle_rejections": max_angle_rejections,
         "draft": "",
+        "draft_written": False,
         "draft_before_edit": None,
         "revision_instructions": None,
         "review": None,

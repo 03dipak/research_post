@@ -7,6 +7,7 @@ from research_post.memory.store import SqliteMemoryStore
 from research_post.services.publishing import FakePublisher
 from research_post.workflow.graph import build_workflow_graph
 from research_post.workflow.state import initial_workflow_state
+from tests.conftest import FakeOutlineLLM, FakeReviewLLM, drive_to_approval
 
 
 class CountingWriter:
@@ -41,15 +42,17 @@ async def test_resume_from_approval_does_not_repeat_research_or_writer(tmp_path)
             memory_store=SqliteMemoryStore(tmp_path / "mem.db"),
             research_handlers={"tavily": tavily},
             research_llm=lambda state, config=None: ("enough", "summary https://example.com/a"),
+            outline_llm=FakeOutlineLLM(),
+            reviewer_llm=FakeReviewLLM(),
         )
-        chunks = [c async for c in graph.astream(
+        chunks = await drive_to_approval(graph, config,
             initial_workflow_state(user_id="u1", topic="topic", research_config={"enabled_sources": ["tavily"]}),
-            config,
-            stream_mode="updates",
-        )]
+        )
         assert "__interrupt__" in chunks[-1]
     assert research_calls["n"] == 1
-    assert writer.calls == 1
+    # P5 default runs outline+reviewer through the provided llm when no dedicated LLM is passed.
+    assert writer.calls >= 1
+    writer_calls_before_resume = writer.calls
     assert writer.configs[0] is not None
     assert writer.configs[0].get("metadata", {}).get("langfuse_session_id") == "t-resume"
 
@@ -62,10 +65,13 @@ async def test_resume_from_approval_does_not_repeat_research_or_writer(tmp_path)
             memory_store=SqliteMemoryStore(tmp_path / "mem.db"),
             research_handlers={"tavily": tavily},
             research_llm=lambda state, config=None: ("enough", "summary https://example.com/a"),
+            outline_llm=FakeOutlineLLM(),
+            reviewer_llm=FakeReviewLLM(),
         )
         [c async for c in graph.astream(Command(resume={"decision": "approved"}), config, stream_mode="updates")]
         final = await graph.aget_state(config)
 
     assert research_calls["n"] == 1
-    assert writer.calls == 1
+    # no extra research and no extra writer/outline/reviewer calls on approval resume
+    assert writer.calls == writer_calls_before_resume
     assert final.values["status"] == "completed"

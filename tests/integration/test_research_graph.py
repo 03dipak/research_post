@@ -14,6 +14,7 @@ from research_post.research.graph import (
 from research_post.services.publishing import FakePublisher
 from research_post.workflow.graph import build_workflow_graph
 from research_post.workflow.state import initial_workflow_state
+from tests.conftest import FakeOutlineLLM, FakeReviewLLM
 
 
 def test_decide_llm_is_called_and_query_built_from_topic():
@@ -332,6 +333,8 @@ async def test_parent_graph_no_sources_interrupt_fail(tmp_path):
             publisher=FakePublisher(),
             memory_store=SqliteMemoryStore(tmp_path / "mem.db"),
             research_handlers={"tavily": lambda q: []},
+            outline_llm=FakeOutlineLLM(),
+            reviewer_llm=FakeReviewLLM(),
         )
         config = {"configurable": {"thread_id": "r1"}}
         state = initial_workflow_state(user_id="u1", topic="topic", research_config={"enabled_sources": ["tavily"]})
@@ -353,6 +356,8 @@ async def test_parent_graph_no_sources_interrupt_continue_unverified(tmp_path):
             publisher=FakePublisher(),
             memory_store=SqliteMemoryStore(tmp_path / "mem.db"),
             research_handlers={"tavily": lambda q: []},
+            outline_llm=FakeOutlineLLM(),
+            reviewer_llm=FakeReviewLLM(),
         )
         config = {"configurable": {"thread_id": "r2"}}
         state = initial_workflow_state(user_id="u1", topic="topic", research_config={"enabled_sources": ["tavily"]})
@@ -384,6 +389,8 @@ async def test_no_sources_resume_does_not_search_again_after_restart(tmp_path):
             publisher=FakePublisher(),
             memory_store=SqliteMemoryStore(tmp_path / "mem.db"),
             research_handlers={"tavily": tavily},
+            outline_llm=FakeOutlineLLM(),
+            reviewer_llm=FakeReviewLLM(),
         )
         [c async for c in graph.astream(state, config, stream_mode="updates")]
     assert calls["n"] == 3  # bounded by max_react_steps
@@ -397,6 +404,8 @@ async def test_no_sources_resume_does_not_search_again_after_restart(tmp_path):
             publisher=FakePublisher(),
             memory_store=SqliteMemoryStore(tmp_path / "mem.db"),
             research_handlers={"tavily": tavily},
+            outline_llm=FakeOutlineLLM(),
+            reviewer_llm=FakeReviewLLM(),
         )
         chunks = [c async for c in graph.astream(Command(resume={"choice": "continue"}), config, stream_mode="updates")]
         final = await graph.aget_state(config)

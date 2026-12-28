@@ -1,3 +1,5 @@
+import json
+
 import aiosqlite
 import pytest
 import pytest_asyncio
@@ -21,6 +23,37 @@ class FakeLLM(BaseChatModel):
         last = messages[-1].content
         return ChatResult(
             generations=[ChatGeneration(message=AIMessage(content=f"echo: {last}"))]
+        )
+
+
+class FakeOutlineLLM:
+    def __init__(self, angles=None):
+        self.angles = angles or [
+            {"title": "Angle A", "rationale": "first angle", "source_urls": []},
+            {"title": "Angle B", "rationale": "second angle", "source_urls": []},
+        ]
+        self.calls = []
+
+    async def ainvoke(self, messages, config=None):
+        self.calls.append(messages)
+        return AIMessage(content=json.dumps({"angles": self.angles}))
+
+
+class FakeReviewLLM:
+    def __init__(self, passed=True):
+        self.passed = passed
+        self.calls = []
+
+    async def ainvoke(self, messages, config=None):
+        self.calls.append(messages)
+        return AIMessage(
+            content=json.dumps(
+                {
+                    "passed": self.passed,
+                    "issues": [] if self.passed else ["unsupported claim"],
+                    "summary": "reviewed",
+                }
+            )
         )
 
 

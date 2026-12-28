@@ -63,6 +63,7 @@ async def write_draft(state: WorkflowState, *, llm: BaseChatModel, config: Runna
             response = await llm.ainvoke(messages)
     return {
         "draft": message_text(response).strip(),
+        "draft_written": True,
         "status": "running",
         "revision_instructions": None,
         "review": None,

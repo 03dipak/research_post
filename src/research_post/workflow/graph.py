@@ -49,7 +49,7 @@ async def writer_node(state: WorkflowState, config: RunnableConfig | None = None
     return await write_draft(state, llm=llm, config=config)
 
 
-def supervisor_node(state: WorkflowState, *, p5: bool = False) -> dict[str, Any]:
+def supervisor_node(state: WorkflowState) -> dict[str, Any]:
     if state.get("status") == "failed":
         return {"next_action": "end"}
     if state.get("error"):
@@ -73,23 +73,14 @@ def supervisor_node(state: WorkflowState, *, p5: bool = False) -> dict[str, Any]
     )
     if needs_research:
         route = "research"
-    elif p5:
-        if state.get("verified_sources") is None or state.get("accepted_outline") is None:
-            route = "outline"
-        elif state.get("revision_instructions") or not state.get("draft"):
-            route = "writer"
-        else:
-            review = state.get("review")
-            review_passed = isinstance(review, dict) and review.get("passed") is True
-            if review_passed:
-                route = "done"
-            else:
-                route = "reviewer"
+    elif state.get("verified_sources") is None or state.get("accepted_outline") is None:
+        route = "outline"
+    elif state.get("revision_instructions") or not state.get("draft_written"):
+        route = "writer"
     else:
-        if state.get("revision_instructions") or not state.get("draft"):
-            route = "writer"
-        else:
-            route = "done"
+        review = state.get("review")
+        review_passed = isinstance(review, dict) and review.get("passed") is True
+        route = "done" if review_passed else "reviewer"
     if route not in ALLOWED_SUPERVISOR_ROUTES:
         return {"status": "failed", "error": f"invalid supervisor route: {route!r}", "next_action": "invalid_route"}
     if route == "research":
@@ -346,7 +337,7 @@ async def publish_node(
     return await publish_approved_text(state, publisher=publisher)
 
 
-def route_from_supervisor(state: WorkflowState, *, p5: bool = False) -> str:
+def route_from_supervisor(state: WorkflowState) -> str:
     action = state.get("next_action")
     if action == "pending_unknown":
         return "pending_unknown"
@@ -371,9 +362,7 @@ def route_from_supervisor(state: WorkflowState, *, p5: bool = False) -> str:
         return "reviewer"
     if action == "done" or action == "output_guardrail":
         return "output_guardrail"
-    if p5:
-        return "invalid_route"
-    return "end"
+    return "invalid_route"
 
 
 def route_after_load_memory(state: WorkflowState) -> str:
@@ -487,12 +476,7 @@ def verified_sources_node(state: WorkflowState) -> dict[str, Any] | Command:
 research_choice_node = verified_sources_node
 
 
-def route_after_research(state: WorkflowState, *, p5: bool = False) -> str:
-    research = state.get("research") or {}
-    if p5:
-        return "supervisor"
-    if research.get("status") == "no_sources" and state.get("verified_sources") is None:
-        return "verified_sources"
+def route_after_research(state: WorkflowState) -> str:
     return "supervisor"
 
 
@@ -510,14 +494,18 @@ def build_workflow_graph(
 ):
     pub = publisher or FakePublisher()
     store = memory_store or SqliteMemoryStore("memory.db")
+    if outline_llm is None or reviewer_llm is None:
+        raise ValueError("outline_llm and reviewer_llm are required; the single workflow never skips outline or review")
     authorized_dispatch_ids: set[str] = set()
-    p5 = outline_llm is not None and reviewer_llm is not None
     builder = StateGraph(WorkflowState)
     builder.add_node("load_memory", traced_node("node.load_memory", partial(load_memory_node, store=store)))
-    builder.add_node("supervisor", traced_node("node.supervisor", partial(supervisor_node, p5=p5)))
+    builder.add_node("supervisor", traced_node("node.supervisor", supervisor_node))
     builder.add_node("research", traced_node("node.research", build_research_wrapper(handlers=research_handlers, llm=research_llm)))
     builder.add_node("verified_sources", traced_node("node.verified_sources", verified_sources_node))
+    builder.add_node("outline", traced_node("node.outline", partial(generate_outline, llm=outline_llm)))
+    builder.add_node("angle_choice", traced_node("node.angle_choice", angle_choice_node))
     builder.add_node("writer", traced_node("node.writer", partial(writer_node, llm=llm)))
+    builder.add_node("reviewer", traced_node("node.reviewer", partial(review_draft, llm=reviewer_llm)))
     builder.add_node("output_guardrail", traced_node("node.output_guardrail", output_guardrail_node))
     builder.add_node("approval", traced_node("node.approval", partial(approval_node, store=store)))
     builder.add_node("mark_pending", traced_node("node.mark_pending", partial(mark_pending_node, authorized_dispatch_ids=authorized_dispatch_ids)))
@@ -530,13 +518,13 @@ def build_workflow_graph(
     builder.add_conditional_edges("load_memory", route_after_load_memory, {"supervisor": "supervisor", "end": END})
     builder.add_conditional_edges(
         "supervisor",
-        partial(route_from_supervisor, p5=p5),
+        route_from_supervisor,
         {
             "research": "research",
             "verified_sources": "verified_sources",
-            "outline": "outline" if p5 else "verified_sources",
+            "outline": "outline",
             "writer": "writer",
-            "reviewer": "reviewer" if p5 else "invalid_route",
+            "reviewer": "reviewer",
             "output_guardrail": "output_guardrail",
             "pending_unknown": "pending_unknown",
             "invalid_publish": "invalid_publish",
@@ -546,25 +534,18 @@ def build_workflow_graph(
     )
     builder.add_conditional_edges(
         "research",
-        partial(route_after_research, p5=p5),
+        route_after_research,
         {"verified_sources": "verified_sources", "supervisor": "supervisor"},
     )
     builder.add_conditional_edges(
         "verified_sources",
         route_after_verified_sources,
-        {"outline": "outline" if p5 else "supervisor", "supervisor": "supervisor", "end": END},
+        {"outline": "outline", "supervisor": "supervisor", "end": END},
     )
-    if p5:
-        assert outline_llm is not None and reviewer_llm is not None
-        builder.add_node("outline", traced_node("node.outline", partial(generate_outline, llm=outline_llm)))
-        builder.add_node("angle_choice", traced_node("node.angle_choice", angle_choice_node))
-        builder.add_node("reviewer", traced_node("node.reviewer", partial(review_draft, llm=reviewer_llm)))
-        builder.add_edge("outline", "angle_choice")
-        builder.add_conditional_edges("angle_choice", route_after_angle_choice, {"supervisor": "supervisor", "end": END})
-        builder.add_edge("writer", "supervisor")
-        builder.add_conditional_edges("reviewer", route_after_reviewer, {"supervisor": "supervisor", "end": END})
-    else:
-        builder.add_edge("writer", "output_guardrail")
+    builder.add_edge("outline", "angle_choice")
+    builder.add_conditional_edges("angle_choice", route_after_angle_choice, {"supervisor": "supervisor", "end": END})
+    builder.add_edge("writer", "supervisor")
+    builder.add_conditional_edges("reviewer", route_after_reviewer, {"supervisor": "supervisor", "end": END})
     builder.add_conditional_edges(
         "output_guardrail",
         route_after_output_guardrail,

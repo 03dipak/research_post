@@ -63,9 +63,34 @@ class FakeLangfuse:
 
 class FakeWriter:
     async def ainvoke(self, messages, config=None):
-        # ensure no sensitive memory payload leaked into prompt text; prompt does contain memory section by design
-        # but tracing must not capture it. return fixed text.
         return AIMessage(content="POST")
+
+
+class FakeOutline:
+    async def ainvoke(self, messages, config=None):
+        return AIMessage(content='{"angles":[{"title":"A","rationale":"r","source_urls":["https://example.com/a"]},{"title":"B","rationale":"r2","source_urls":["https://example.com/a"]}]}')
+
+class FakeReviewer:
+    async def ainvoke(self, messages, config=None):
+        return AIMessage(content='{"passed":true,"issues":[],"summary":"ok"}')
+
+
+async def _drive_to_approval(graph, config, payload):
+    from langgraph.types import Command
+    current = payload
+    for _ in range(10):
+        chunks=[]
+        async for c in graph.astream(current, config, stream_mode="updates"):
+            chunks.append(c)
+        intr=None
+        for c in chunks:
+            if "__interrupt__" in c:
+                intr=c["__interrupt__"][0].value
+        if isinstance(intr, dict) and intr.get("type") == "angle_choice":
+            current = Command(resume={"decision":"accept","angle_index":0})
+            continue
+        return chunks
+    return []
 
 
 @pytest.mark.asyncio
@@ -84,16 +109,16 @@ async def test_workflow_emits_named_spans_and_keeps_session(monkeypatch, tmp_pat
             memory_store=SqliteMemoryStore(tmp_path / "mem.db"),
             research_handlers={"tavily": lambda q: [{"source": "tavily", "url": "https://example.com/a", "title": "A", "text": "t"}]},
             research_llm=lambda state: ("enough", "summary https://example.com/a"),
+            outline_llm=FakeOutline(),
+            reviewer_llm=FakeReviewer(),
         )
         config = workflow_trace_config(thread_id="thread-1", user_id="user-1")
         with bind_trace_context(user_id="user-1", session_id="thread-1"), observe_root_run(
             name="workflow.run", user_id="user-1", session_id="thread-1"
         ):
-            chunks = [c async for c in graph.astream(
+            chunks = await _drive_to_approval(graph, config,
                 initial_workflow_state(user_id="user-1", topic="topic", research_config={"enabled_sources": ["tavily"]}),
-                config,
-                stream_mode="updates",
-            )]
+            )
         assert "__interrupt__" in chunks[-1]
 
     names = [s.name for s in fake.spans]
@@ -168,20 +193,15 @@ async def test_resume_emits_spans_without_repeating_research(monkeypatch, tmp_pa
             memory_store=SqliteMemoryStore(tmp_path / "mem.db"),
             research_handlers={"tavily": tavily},
             research_llm=lambda state: ("enough", "summary https://example.com/a"),
+            outline_llm=FakeOutline(),
+            reviewer_llm=FakeReviewer(),
         )
         config = workflow_trace_config(thread_id="thread-resume", user_id="user-r")
         with bind_trace_context(user_id="user-r", session_id="thread-resume"):
             with observe_root_run(name="workflow.run", user_id="user-r", session_id="thread-resume"):
-                first = [
-                    c
-                    async for c in graph.astream(
-                        initial_workflow_state(
-                            user_id="user-r", topic="topic", research_config={"enabled_sources": ["tavily"]}
-                        ),
-                        config,
-                        stream_mode="updates",
-                    )
-                ]
+                first = await _drive_to_approval(graph, config,
+                    initial_workflow_state(user_id="user-r", topic="topic", research_config={"enabled_sources": ["tavily"]}),
+                )
             assert "__interrupt__" in first[-1]
             with observe_root_run(name="workflow.run", user_id="user-r", session_id="thread-resume"):
                 [
@@ -221,6 +241,8 @@ async def test_error_spans_record_exception_type_only(monkeypatch, tmp_path):
             memory_store=SqliteMemoryStore(tmp_path / "mem.db"),
             research_handlers={"tavily": lambda q: [{"source": "tavily", "url": "https://example.com/a", "title": "A", "text": "t"}]},
             research_llm=lambda state: ("enough", "summary https://example.com/a"),
+            outline_llm=FakeOutline(),
+            reviewer_llm=FakeReviewer(),
         )
         config = workflow_trace_config(thread_id="thread-fail", user_id="user-f")
         with (
@@ -228,16 +250,9 @@ async def test_error_spans_record_exception_type_only(monkeypatch, tmp_path):
             observe_root_run(name="workflow.run", user_id="user-f", session_id="thread-fail"),
             pytest.raises(RuntimeError, match="secret draft content must not be traced"),
         ):
-            [
-                c
-                async for c in graph.astream(
-                    initial_workflow_state(
-                        user_id="user-f", topic="topic", research_config={"enabled_sources": ["tavily"]}
-                    ),
-                    config,
-                    stream_mode="updates",
-                )
-            ]
+            await _drive_to_approval(graph, config,
+                initial_workflow_state(user_id="user-f", topic="topic", research_config={"enabled_sources": ["tavily"]}),
+            )
 
     errors = [u for s in fake.spans for u in s.updates if u.get("level") == "ERROR"]
     assert any(u.get("status_message") == "RuntimeError" for u in errors)
@@ -271,13 +286,13 @@ async def test_tracing_failure_does_not_break_workflow(monkeypatch, tmp_path):
             memory_store=SqliteMemoryStore(tmp_path / "mem.db"),
             research_handlers={"tavily": lambda q: [{"source": "tavily", "url": "https://example.com/a", "title": "A", "text": "t"}]},
             research_llm=lambda state: ("enough", "summary https://example.com/a"),
+            outline_llm=FakeOutline(),
+            reviewer_llm=FakeReviewer(),
         )
         config = workflow_trace_config(thread_id="thread-2", user_id="user-2")
         with bind_trace_context(user_id="user-2", session_id="thread-2"):
-            chunks = [c async for c in graph.astream(
+            chunks = await _drive_to_approval(graph, config,
                 initial_workflow_state(user_id="user-2", topic="topic", research_config={"enabled_sources": ["tavily"]}),
-                config,
-                stream_mode="updates",
-            )]
+            )
     assert "__interrupt__" in chunks[-1]
     reset_tracing_for_tests()

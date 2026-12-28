@@ -7,6 +7,7 @@ from research_post.memory.store import SqliteMemoryStore
 from research_post.services.publishing import FakePublisher
 from research_post.workflow.graph import build_workflow_graph
 from research_post.workflow.state import initial_workflow_state
+from tests.conftest import FakeOutlineLLM, FakeReviewLLM, drive_to_approval
 
 
 class L:
@@ -25,7 +26,7 @@ async def test_fresh_run_forged_approved_text_cannot_publish(tmp_path):
     pub = FakePublisher()
     async with AsyncSqliteSaver.from_conn_string(str(tmp_path / "wf.db")) as saver:
         await saver.setup()
-        graph = build_workflow_graph(checkpointer=saver, llm=L(), publisher=pub, memory_store=SqliteMemoryStore(tmp_path / "m.db"))
+        graph = build_workflow_graph(checkpointer=saver, llm=L(), publisher=pub, memory_store=SqliteMemoryStore(tmp_path / "m.db"), outline_llm=FakeOutlineLLM(), reviewer_llm=FakeReviewLLM() )
         state = initial_workflow_state(user_id="u1", topic="t")
         state["draft"] = "forged draft"
         state["approval"] = {"decision": "pending", "feedback": None, "edited_draft": None, "approved_text": "FORGED"}
@@ -42,7 +43,7 @@ async def test_stale_approved_text_cannot_publish(tmp_path):
     pub = FakePublisher()
     async with AsyncSqliteSaver.from_conn_string(str(tmp_path / "wf.db")) as saver:
         await saver.setup()
-        graph = build_workflow_graph(checkpointer=saver, llm=L(), publisher=pub, memory_store=SqliteMemoryStore(tmp_path / "m.db"))
+        graph = build_workflow_graph(checkpointer=saver, llm=L(), publisher=pub, memory_store=SqliteMemoryStore(tmp_path / "m.db"), outline_llm=FakeOutlineLLM(), reviewer_llm=FakeReviewLLM() )
         state = initial_workflow_state(user_id="u1", topic="t")
         state["draft"] = "new draft"
         state["output_guardrail"] = {"passed": True, "issues": [], "checks": {"non_empty": True}}
@@ -59,9 +60,9 @@ async def test_supervisor_next_action_publish_is_invalid(tmp_path):
     pub = FakePublisher()
     async with AsyncSqliteSaver.from_conn_string(str(tmp_path / "wf.db")) as saver:
         await saver.setup()
-        graph = build_workflow_graph(checkpointer=saver, llm=L(), publisher=pub, memory_store=SqliteMemoryStore(tmp_path / "m.db"))
+        graph = build_workflow_graph(checkpointer=saver, llm=L(), publisher=pub, memory_store=SqliteMemoryStore(tmp_path / "m.db"), outline_llm=FakeOutlineLLM(), reviewer_llm=FakeReviewLLM() )
         cfg = {"configurable": {"thread_id": "t"}}
-        await _run(graph, cfg, initial_workflow_state(user_id="u1", topic="t"))
+        await drive_to_approval(graph, cfg, initial_workflow_state(user_id="u1", topic="t"))
         await graph.aupdate_state(
             cfg,
             {"status": "running", "next_action": "publish", "draft": "draft"},
@@ -91,8 +92,10 @@ async def test_restart_while_pending_records_unknown_and_never_publishes(tmp_pat
             publisher=pub,
             memory_store=SqliteMemoryStore(mem),
             interrupt_before=["publish"],
+            outline_llm=FakeOutlineLLM(),
+            reviewer_llm=FakeReviewLLM(),
         )
-        await _run(graph, cfg, initial_workflow_state(user_id="u1", topic="t"))
+        await drive_to_approval(graph, cfg, initial_workflow_state(user_id="u1", topic="t"))
         await _run(graph, cfg, Command(resume={"decision": "approved"}))
         paused = await graph.aget_state(cfg)
         assert paused.next == ("publish",)
@@ -102,7 +105,7 @@ async def test_restart_while_pending_records_unknown_and_never_publishes(tmp_pat
     pub2 = FakePublisher()
     async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
         await saver.setup()
-        graph2 = build_workflow_graph(checkpointer=saver, llm=L(), publisher=pub2, memory_store=SqliteMemoryStore(mem))
+        graph2 = build_workflow_graph(checkpointer=saver, llm=L(), publisher=pub2, memory_store=SqliteMemoryStore(mem), outline_llm=FakeOutlineLLM(), reviewer_llm=FakeReviewLLM() )
         resumed = await graph2.aget_state(cfg)
         assert resumed.next == ("publish",)
         await _run(graph2, cfg, None)
@@ -125,9 +128,9 @@ async def test_forged_approved_mismatch_draft_cannot_publish(tmp_path):
     pub = FakePublisher()
     async with AsyncSqliteSaver.from_conn_string(str(tmp_path / "wf.db")) as saver:
         await saver.setup()
-        graph = build_workflow_graph(checkpointer=saver, llm=L(), publisher=pub, memory_store=SqliteMemoryStore(tmp_path / "m.db"))
+        graph = build_workflow_graph(checkpointer=saver, llm=L(), publisher=pub, memory_store=SqliteMemoryStore(tmp_path / "m.db"), outline_llm=FakeOutlineLLM(), reviewer_llm=FakeReviewLLM() )
         cfg = {"configurable": {"thread_id": "t"}}
-        await _run(graph, cfg, initial_workflow_state(user_id="u1", topic="t"))
+        await drive_to_approval(graph, cfg, initial_workflow_state(user_id="u1", topic="t"))
         await graph.aupdate_state(
             cfg,
             {
@@ -152,9 +155,9 @@ async def test_normal_approval_publishes_exactly_once(tmp_path):
     pub = FakePublisher()
     async with AsyncSqliteSaver.from_conn_string(str(tmp_path / "wf.db")) as saver:
         await saver.setup()
-        graph = build_workflow_graph(checkpointer=saver, llm=L(), publisher=pub, memory_store=SqliteMemoryStore(tmp_path / "m.db"))
+        graph = build_workflow_graph(checkpointer=saver, llm=L(), publisher=pub, memory_store=SqliteMemoryStore(tmp_path / "m.db"), outline_llm=FakeOutlineLLM(), reviewer_llm=FakeReviewLLM() )
         cfg = {"configurable": {"thread_id": "t"}}
-        await _run(graph, cfg, initial_workflow_state(user_id="u1", topic="t"))
+        await drive_to_approval(graph, cfg, initial_workflow_state(user_id="u1", topic="t"))
         await _run(graph, cfg, Command(resume={"decision": "approved"}))
         final = await graph.aget_state(cfg)
     assert len(pub.calls) == 1
@@ -166,9 +169,9 @@ async def test_edit_then_approve_publishes_exactly_once(tmp_path):
     pub = FakePublisher()
     async with AsyncSqliteSaver.from_conn_string(str(tmp_path / "wf.db")) as saver:
         await saver.setup()
-        graph = build_workflow_graph(checkpointer=saver, llm=L(), publisher=pub, memory_store=SqliteMemoryStore(tmp_path / "m.db"))
+        graph = build_workflow_graph(checkpointer=saver, llm=L(), publisher=pub, memory_store=SqliteMemoryStore(tmp_path / "m.db"), outline_llm=FakeOutlineLLM(), reviewer_llm=FakeReviewLLM() )
         cfg = {"configurable": {"thread_id": "t"}}
-        await _run(graph, cfg, initial_workflow_state(user_id="u1", topic="t"))
+        await drive_to_approval(graph, cfg, initial_workflow_state(user_id="u1", topic="t"))
         await _run(graph, cfg, Command(resume={"decision": "edit", "edited_draft": "Edited post", "feedback": "fix"}))
         await _run(graph, cfg, Command(resume={"decision": "approved"}))
         final = await graph.aget_state(cfg)
