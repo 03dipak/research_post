@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Literal, TypedDict
+from typing import Any, Literal, TypedDict
 
 MAX_RETRIES_DEFAULT = 3
 MAX_ANGLE_REJECTIONS_DEFAULT = 2
@@ -51,15 +51,36 @@ class ReviewVerdict(TypedDict):
     summary: str
 
 
-class GuardrailResult(TypedDict):
+class GuardrailResult(TypedDict, total=False):
     passed: bool
     issues: list[str]
     checks: dict[str, bool]
+    checked: bool
+    checker_failed: bool
+    context: dict[str, Any]
+    attempts: int
+    llm_called: bool
+    mode: Literal["draft", "edit"]
 
 
-class InputGuardrailResult(TypedDict):
+class InputGuardrailResult(TypedDict, total=False):
     passed: bool
     reason: str
+    issues: list[str]
+    flags: list[str]
+    attempts: int
+    llm_called: bool
+
+
+class ExperienceGuardrailResult(TypedDict, total=False):
+    passed: bool
+    reason: str
+    skipped: bool
+    issues: list[str]
+    flags: list[str]
+    can_skip: bool
+    attempts: int
+    llm_called: bool
 
 
 class ApprovalState(TypedDict):
@@ -92,6 +113,7 @@ class AcceptedOutline(TypedDict):
 class WorkflowState(TypedDict):
     user_id: str
     topic: str
+    pasted_links: list[str]
     memory_context: dict[str, object]
     input_guardrail: InputGuardrailResult | None
     research: dict[str, object] | None
@@ -102,12 +124,15 @@ class WorkflowState(TypedDict):
     angles: list[OutlineAngle]
     accepted_outline: AcceptedOutline | None
     user_experience: str | None
+    experience_guardrail: ExperienceGuardrailResult | None
     angle_feedback: str | None
     angle_reject_count: int
     max_angle_rejections: int
     draft: str
     draft_written: bool
     draft_before_edit: str | None
+    rejected_edit: str | None
+    edit_recheck_pending: bool
     revision_instructions: str | None
     review: ReviewVerdict | None
     output_guardrail: GuardrailResult | None
@@ -128,10 +153,14 @@ def initial_workflow_state(
     max_retries: int = MAX_RETRIES_DEFAULT,
     max_angle_rejections: int = MAX_ANGLE_REJECTIONS_DEFAULT,
     research_config: dict[str, object] | None = None,
+    pasted_links: list[str] | None = None,
 ) -> WorkflowState:
+    cfg_links = (research_config or {}).get("pasted_links") if research_config else None
+    links = pasted_links if pasted_links is not None else cfg_links
     return {
         "user_id": user_id,
         "topic": topic,
+        "pasted_links": [str(link) for link in links] if isinstance(links, list) else [],
         "memory_context": memory_context or {},
         "input_guardrail": None,
         "research": None,
@@ -142,12 +171,15 @@ def initial_workflow_state(
         "angles": [],
         "accepted_outline": None,
         "user_experience": None,
+        "experience_guardrail": None,
         "angle_feedback": None,
         "angle_reject_count": 0,
         "max_angle_rejections": max_angle_rejections,
         "draft": "",
         "draft_written": False,
         "draft_before_edit": None,
+        "rejected_edit": None,
+        "edit_recheck_pending": False,
         "revision_instructions": None,
         "review": None,
         "output_guardrail": None,

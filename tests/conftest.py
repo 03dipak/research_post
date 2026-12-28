@@ -39,6 +39,26 @@ class FakeOutlineLLM:
         return AIMessage(content=json.dumps({"angles": self.angles}))
 
 
+
+class FakeGuardrailLLM:
+    def __init__(self, replies=None):
+        self.replies = list(replies or [])
+        self.calls = []
+
+    async def ainvoke(self, messages, config=None):
+        self.calls.append(messages)
+        if not self.replies:
+            return AIMessage(content=json.dumps({"passed": True, "issues": []}))
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        if callable(reply):
+            reply = reply(messages)
+        if isinstance(reply, str):
+            return AIMessage(content=reply)
+        return AIMessage(content=json.dumps(reply))
+
+
 class FakeReviewLLM:
     def __init__(self, passed=True):
         self.passed = passed

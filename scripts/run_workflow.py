@@ -175,6 +175,7 @@ async def _run() -> int:
     llm = make_llm_for_role("writer", settings=settings)
     outline_llm = make_llm_for_role("outline", settings=settings)
     reviewer_llm = make_llm_for_role("reviewer", settings=settings)
+    guardrail_llm = make_llm_for_role("guardrail", settings=settings)
     research_model = make_llm_for_role("research", settings=settings)
 
     def research_llm(state, config=None):
@@ -219,6 +220,7 @@ async def _run() -> int:
             research_llm=research_llm,
             outline_llm=outline_llm,
             reviewer_llm=reviewer_llm,
+            guardrail_llm=guardrail_llm,
         )
         with bind_trace_context(user_id=user_id, session_id=thread_id):
             state = await graph.aget_state(config)
@@ -292,13 +294,21 @@ def _decision_for_interrupt(payload: object) -> dict:
                 continue
             return {"decision": "reject_all", "feedback": feedback}
     if kind == "approval_required":
+        allowed = {"edit", "reject"}
+        if data.get("can_approve", True):
+            allowed.add("approve")
+        if data.get("can_recheck"):
+            allowed.add("recheck")
+        order = [choice for choice in ("approve", "edit", "reject", "recheck") if choice in allowed]
         while True:
-            choice = _prompt_choice("Decision [approve/edit/reject]: ", {"approve", "edit", "reject"})
+            choice = _prompt_choice(f"Decision [{'/'.join(order)}]: ", allowed)
             if choice == "approve":
                 return {"decision": "approved"}
             if choice == "reject":
                 feedback = input("Rejection feedback: ").strip() or "rejected"
                 return {"decision": "rejected", "feedback": feedback}
+            if choice == "recheck":
+                return {"decision": "recheck"}
             edited = _edit_in_editor(str(data.get("draft") or ""))
             if edited is None:
                 print("Edit cancelled (unchanged or empty).")

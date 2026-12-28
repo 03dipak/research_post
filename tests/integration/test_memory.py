@@ -4,7 +4,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.types import Command
 
 from research_post.memory.store import SqliteMemoryStore, load_memory, set_user_preferences
-from tests.conftest import FakeOutlineLLM, FakeReviewLLM, drive_to_approval
+from tests.conftest import FakeGuardrailLLM, FakeOutlineLLM, FakeReviewLLM, drive_to_approval
 
 
 def save_post(store, user_id, *, post_id, topic, text):
@@ -20,7 +20,7 @@ class RecordingLLM:
 
     async def ainvoke(self, messages):
         self.calls.append(messages)
-        return AIMessage(content="Draft post about the topic.")
+        return AIMessage(content="A clear practical draft with useful advice for teams and professionals.")
 
 
 class FlakySaveStore(SqliteMemoryStore):
@@ -61,11 +61,11 @@ async def test_2_tone_used_in_next_run_and_not_other_user(tmp_path):
     async with AsyncSqliteSaver.from_conn_string(str(tmp_path / "wf.db")) as saver:
         await saver.setup()
         alice_llm = RecordingLLM()
-        graph = build_workflow_graph(checkpointer=saver, llm=alice_llm, publisher=FakePublisher(), memory_store=SqliteMemoryStore(mem_db), outline_llm=FakeOutlineLLM(), reviewer_llm=FakeReviewLLM() )
+        graph = build_workflow_graph(checkpointer=saver, llm=alice_llm, publisher=FakePublisher(), memory_store=SqliteMemoryStore(mem_db), outline_llm=FakeOutlineLLM(), reviewer_llm=FakeReviewLLM(), guardrail_llm=FakeGuardrailLLM() )
         await drive_to_approval(graph, {"configurable": {"thread_id": "a"}}, initial_workflow_state(user_id="alice", topic="LangGraph tips"))
 
         bob_llm = RecordingLLM()
-        graph2 = build_workflow_graph(checkpointer=saver, llm=bob_llm, publisher=FakePublisher(), memory_store=SqliteMemoryStore(mem_db), outline_llm=FakeOutlineLLM(), reviewer_llm=FakeReviewLLM() )
+        graph2 = build_workflow_graph(checkpointer=saver, llm=bob_llm, publisher=FakePublisher(), memory_store=SqliteMemoryStore(mem_db), outline_llm=FakeOutlineLLM(), reviewer_llm=FakeReviewLLM(), guardrail_llm=FakeGuardrailLLM() )
         await drive_to_approval(graph2, {"configurable": {"thread_id": "b"}}, initial_workflow_state(user_id="bob", topic="LangGraph tips"))
 
     alice_prompt = alice_llm.calls[0][-1].content
@@ -96,7 +96,7 @@ async def test_4_empty_user_id_rejected(tmp_path):
 
     async with AsyncSqliteSaver.from_conn_string(str(tmp_path / "wf.db")) as saver:
         await saver.setup()
-        graph = build_workflow_graph(checkpointer=saver, llm=RecordingLLM(), publisher=FakePublisher(), memory_store=store, outline_llm=FakeOutlineLLM(), reviewer_llm=FakeReviewLLM() )
+        graph = build_workflow_graph(checkpointer=saver, llm=RecordingLLM(), publisher=FakePublisher(), memory_store=store, outline_llm=FakeOutlineLLM(), reviewer_llm=FakeReviewLLM(), guardrail_llm=FakeGuardrailLLM() )
         await _run(graph, {"configurable": {"thread_id": "e"}}, initial_workflow_state(user_id="", topic="t"))
         final = await graph.aget_state({"configurable": {"thread_id": "e"}})
     assert final.values["status"] == "failed"
@@ -121,7 +121,7 @@ async def test_5_load_failure_warns_and_keeps_stored_data(tmp_path):
 
     async with AsyncSqliteSaver.from_conn_string(str(tmp_path / "wf.db")) as saver:
         await saver.setup()
-        graph = build_workflow_graph(checkpointer=saver, llm=RecordingLLM(), publisher=FakePublisher(), memory_store=broken, outline_llm=FakeOutlineLLM(), reviewer_llm=FakeReviewLLM() )
+        graph = build_workflow_graph(checkpointer=saver, llm=RecordingLLM(), publisher=FakePublisher(), memory_store=broken, outline_llm=FakeOutlineLLM(), reviewer_llm=FakeReviewLLM(), guardrail_llm=FakeGuardrailLLM() )
         chunks = await drive_to_approval(graph, {"configurable": {"thread_id": "w"}}, initial_workflow_state(user_id="alice", topic="t"))
     assert "__interrupt__" in chunks[-1]
     assert "Warning:" in chunks[-1]["__interrupt__"][0].value["message"]
@@ -133,7 +133,7 @@ async def test_6_rejection_feedback_saved_without_publish(tmp_path):
     store = SqliteMemoryStore(mem_db)
     async with AsyncSqliteSaver.from_conn_string(str(tmp_path / "wf.db")) as saver:
         await saver.setup()
-        graph = build_workflow_graph(checkpointer=saver, llm=RecordingLLM(), publisher=FakePublisher(), memory_store=store, outline_llm=FakeOutlineLLM(), reviewer_llm=FakeReviewLLM() )
+        graph = build_workflow_graph(checkpointer=saver, llm=RecordingLLM(), publisher=FakePublisher(), memory_store=store, outline_llm=FakeOutlineLLM(), reviewer_llm=FakeReviewLLM(), guardrail_llm=FakeGuardrailLLM() )
         config = {"configurable": {"thread_id": "r"}}
         await drive_to_approval(graph, config, initial_workflow_state(user_id="alice", topic="LangGraph tips"))
         await _run(graph, config, Command(resume={"decision": "rejected", "feedback": "too generic"}))
@@ -161,7 +161,7 @@ async def test_8_save_fails_3_times_after_publish_published_once_never_again(tmp
     pub = FakePublisher()
     async with AsyncSqliteSaver.from_conn_string(str(tmp_path / "wf.db")) as saver:
         await saver.setup()
-        graph = build_workflow_graph(checkpointer=saver, llm=RecordingLLM(), publisher=pub, memory_store=store, outline_llm=FakeOutlineLLM(), reviewer_llm=FakeReviewLLM() )
+        graph = build_workflow_graph(checkpointer=saver, llm=RecordingLLM(), publisher=pub, memory_store=store, outline_llm=FakeOutlineLLM(), reviewer_llm=FakeReviewLLM(), guardrail_llm=FakeGuardrailLLM() )
         config = {"configurable": {"thread_id": "sf"}}
         await drive_to_approval(graph, config, initial_workflow_state(user_id="alice", topic="Published topic"))
         await _run(graph, config, Command(resume={"decision": "approved"}))
@@ -187,7 +187,7 @@ async def test_9_unknown_publish_recorded_as_unconfirmed_not_past_post(tmp_path)
 
     async with AsyncSqliteSaver.from_conn_string(str(tmp_path / "wf.db")) as saver:
         await saver.setup()
-        graph = build_workflow_graph(checkpointer=saver, llm=RecordingLLM(), publisher=UnknownPublisher(), memory_store=store, outline_llm=FakeOutlineLLM(), reviewer_llm=FakeReviewLLM() )
+        graph = build_workflow_graph(checkpointer=saver, llm=RecordingLLM(), publisher=UnknownPublisher(), memory_store=store, outline_llm=FakeOutlineLLM(), reviewer_llm=FakeReviewLLM(), guardrail_llm=FakeGuardrailLLM() )
         config = {"configurable": {"thread_id": "u"}}
         await drive_to_approval(graph, config, initial_workflow_state(user_id="alice", topic="Unknown outcome"))
         await _run(graph, config, Command(resume={"decision": "approved"}))

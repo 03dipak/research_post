@@ -31,13 +31,23 @@ def _sources_for_state(state: WorkflowState) -> list[dict[str, object]]:
     return [s for s in source_list if isinstance(s, dict)]
 
 
-def find_unsupported_claims(draft: str, *, allowed_urls: set[str], no_factual_claims: bool, source_text: str) -> list[str]:
+def find_unsupported_claims(
+    draft: str,
+    *,
+    allowed_urls: set[str],
+    no_factual_claims: bool,
+    source_text: str,
+    user_experience: str = "",
+) -> list[str]:
     issues: list[str] = []
     for url in URL_RE.findall(draft or ""):
         if url not in allowed_urls:
             issues.append(f"unsupported claim: {url}")
+    experience_text = (user_experience or "").lower()
     for match in STAT_RE.finditer(draft or ""):
         stat = match.group(0).strip()
+        if stat.lower() in experience_text:
+            continue
         if no_factual_claims:
             issues.append(f"unsupported statistic with no verified sources: {stat}")
             continue
@@ -75,12 +85,25 @@ async def review_draft(
     allowed_urls = {str(s.get("url")) for s in sources if s.get("url")}
     source_text = "\n".join(f"{s.get('title','')} {s.get('text','')} {s.get('url','')}" for s in sources)
     no_factual_claims = bool(state.get("no_factual_claims"))
+    user_experience = str(state.get("user_experience") or "")
     deterministic_issues = find_unsupported_claims(
-        draft, allowed_urls=allowed_urls, no_factual_claims=no_factual_claims, source_text=source_text
+        draft,
+        allowed_urls=allowed_urls,
+        no_factual_claims=no_factual_claims,
+        source_text=source_text,
+        user_experience=user_experience,
     )
     messages = [
         SystemMessage(content=SYSTEM_PROMPT),
-        HumanMessage(content=build_prompt(topic=state["topic"], draft=draft, sources=sources, no_factual_claims=no_factual_claims)),
+        HumanMessage(
+            content=build_prompt(
+                topic=state["topic"],
+                draft=draft,
+                sources=sources,
+                no_factual_claims=no_factual_claims,
+                user_experience=user_experience,
+            )
+        ),
     ]
     last_error = "invalid reviewer output"
     for attempt in range(2):

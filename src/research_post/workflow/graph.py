@@ -10,6 +10,9 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
+from research_post.guardrails.experience import experience_guardrail_node
+from research_post.guardrails.input import input_guardrail_node
+from research_post.guardrails.output import output_guardrail_node
 from research_post.memory.store import MemoryStore, SqliteMemoryStore
 from research_post.observability.tracing import traced_node
 from research_post.services.approval import apply_approval_decision
@@ -95,55 +98,6 @@ def supervisor_node(state: WorkflowState) -> dict[str, Any]:
     return {"status": "running", "error": None, "next_action": "done"}
 
 
-def output_guardrail_node(state: WorkflowState) -> dict[str, Any]:
-    if state.get("status") == "failed":
-        return {"next_action": "end"}
-    issues: list[str] = []
-    draft = (state.get("draft") or "").strip()
-    if not draft:
-        issues.append("draft is empty")
-    passed = not issues
-    result = {"passed": passed, "issues": issues, "checks": {"non_empty": bool(draft)}}
-    if passed:
-        return {
-            "output_guardrail": result,
-            "status": "awaiting_approval",
-            "next_action": "approval",
-            "error": None,
-        }
-
-    is_human_edit = state.get("approval", {}).get("decision") == "edit"
-    if is_human_edit:
-        previous = state.get("draft_before_edit") or ""
-        rejected = state.get("draft") or ""
-        return {
-            "output_guardrail": result,
-            "status": "awaiting_approval",
-            "next_action": "approval",
-            "error": None,
-            "draft": previous,
-            "approval": {
-                **state.get("approval", {}),
-                "decision": "edit",
-                "feedback": "; ".join(issues),
-                "edited_draft": rejected,
-                "approved_text": None,
-            },
-        }
-    return {
-        "output_guardrail": result,
-        "status": "awaiting_approval",
-        "next_action": "approval",
-        "error": None,
-        "approval": {
-            **state["approval"],
-            "decision": "guardrail_failed",
-            "feedback": "; ".join(issues),
-            "approved_text": None,
-        },
-    }
-
-
 def _save_rejection_feedback(state: WorkflowState, *, store: MemoryStore, feedback: str) -> None:
     from research_post.memory.store import save_feedback
 
@@ -157,8 +111,11 @@ def approval_node(state: WorkflowState, *, store: MemoryStore) -> dict[str, Any]
     if state.get("status") == "failed":
         return {"next_action": "end"}
     guardrail = state.get("output_guardrail")
-    guardrail_failed = guardrail is not None and not guardrail["passed"]
+    guardrail_passed = bool(guardrail and guardrail.get("passed") is True)
+    guardrail_checked = bool(guardrail and guardrail.get("checked") is True)
+    guardrail_failed = guardrail is not None and not guardrail_passed
     decision_from_state = state.get("approval", {}).get("decision")
+    unchecked_edit = bool(state.get("edit_recheck_pending")) or not guardrail_checked
 
     if guardrail_failed and decision_from_state == "guardrail_failed":
         approval = state.get("approval", {})
@@ -181,15 +138,21 @@ def approval_node(state: WorkflowState, *, store: MemoryStore) -> dict[str, Any]
             "next_action": "supervisor",
         }
 
-    if guardrail_failed:
-        assert guardrail is not None
-        payload = {
+    if guardrail_failed or unchecked_edit:
+        payload: dict[str, Any] = {
             "type": "approval_required",
             "draft": state.get("draft", ""),
-            "issues": guardrail.get("issues", []),
-            "message": "Edit required: output guardrail failed",
+            "issues": guardrail.get("issues", []) if guardrail else [],
+            "can_approve": False,
+            "message": "Edit required: output guardrail failed. Approve blocked until a check passes.",
             **approval_evidence(state),
         }
+        if unchecked_edit:
+            payload["message"] = (
+                "Could not check edited draft. Approve blocked until a check passes. "
+                "Request a re-check, edit, or reject."
+            )
+            payload["can_recheck"] = bool(state.get("edit_recheck_pending"))
         rejected_edit = (state.get("approval") or {}).get("edited_draft")
         if decision_from_state == "edit" and rejected_edit:
             payload["rejected_edit"] = rejected_edit
@@ -204,6 +167,7 @@ def approval_node(state: WorkflowState, *, store: MemoryStore) -> dict[str, Any]
                 "type": "approval_required",
                 "draft": state.get("draft", ""),
                 "issues": [],
+                "can_approve": True,
                 "message": msg,
                 **approval_evidence(state),
             }
@@ -242,22 +206,48 @@ def approval_node(state: WorkflowState, *, store: MemoryStore) -> dict[str, Any]
         }
 
     if kind == "approved":
-        if guardrail_failed:
+        if guardrail_failed or unchecked_edit:
+            message = "cannot approve: output guardrail did not pass or is unchecked"
+            if unchecked_edit:
+                message = (
+                    "cannot approve: could not check edited draft; "
+                    "request a re-check, edit, or reject"
+                )
             return Command(
                 update={
                     "status": "awaiting_approval",
-                    "error": "cannot approve a draft that failed output guardrail; edit or reject",
+                    "error": message,
                     "next_action": "approval",
                     "approval": {
                         **state.get("approval", {}),
-                        "decision": "edit",
-                        "feedback": "cannot approve a draft that failed output guardrail; edit or reject",
+                        "decision": decision_from_state or "pending",
+                        "feedback": message,
                         "approved_text": None,
                     },
                 },
                 goto="approval",
             )
         return apply_approval_decision(draft=state.get("draft", ""), decision=decision)
+
+    if kind == "recheck":
+        if not state.get("edit_recheck_pending"):
+            return Command(
+                update={
+                    "status": "awaiting_approval",
+                    "error": "no unchecked edit to re-check",
+                    "next_action": "approval",
+                    "approval": {
+                        **state.get("approval", {}),
+                        "approved_text": None,
+                    },
+                },
+                goto="approval",
+            )
+        return {
+            "status": "running",
+            "error": None,
+            "next_action": "output_guardrail",
+        }
 
     if kind == "edit":
         edited_draft = decision.get("edited_draft")
@@ -266,6 +256,8 @@ def approval_node(state: WorkflowState, *, store: MemoryStore) -> dict[str, Any]
             return {
                 "draft": edited_draft if isinstance(edited_draft, str) else "",
                 "draft_before_edit": previous,
+                "rejected_edit": None,
+                "edit_recheck_pending": False,
                 "status": "running",
                 "error": None,
                 "next_action": "output_guardrail",
@@ -279,6 +271,8 @@ def approval_node(state: WorkflowState, *, store: MemoryStore) -> dict[str, Any]
             }
         result = dict(apply_approval_decision(draft=previous, decision=decision))
         result["draft_before_edit"] = previous
+        result["rejected_edit"] = None
+        result["edit_recheck_pending"] = False
         return result
 
     return {
@@ -371,6 +365,22 @@ def route_from_supervisor(state: WorkflowState) -> str:
 def route_after_load_memory(state: WorkflowState) -> str:
     if state.get("status") == "failed" or state.get("next_action") == "end":
         return "end"
+    return "input_guardrail"
+
+
+def route_after_input_guardrail(state: WorkflowState) -> str:
+    if state.get("status") == "failed" or state.get("status") == "input_rejected":
+        return "end"
+    if state.get("next_action") == "end":
+        return "end"
+    return "supervisor"
+
+
+def route_after_experience_guardrail(state: WorkflowState) -> str:
+    if state.get("status") == "failed" or state.get("next_action") == "end":
+        return "end"
+    if state.get("next_action") == "angle_choice":
+        return "angle_choice"
     return "supervisor"
 
 
@@ -390,6 +400,10 @@ def route_after_approval(state: WorkflowState) -> str:
 
 
 def route_after_output_guardrail(state: WorkflowState) -> str:
+    if state.get("status") == "failed" or state.get("next_action") == "end":
+        return "end"
+    if state.get("next_action") == "supervisor":
+        return "supervisor"
     return "approval"
 
 
@@ -420,7 +434,9 @@ def route_after_verified_sources(state: WorkflowState) -> str:
 def route_after_angle_choice(state: WorkflowState) -> str:
     if state.get("status") == "failed" or state.get("next_action") == "end":
         return "end"
-    return "supervisor"
+    if state.get("next_action") == "supervisor":
+        return "supervisor"
+    return "experience_guardrail"
 
 
 def route_after_reviewer(state: WorkflowState) -> str:
@@ -494,22 +510,27 @@ def build_workflow_graph(
     research_llm: Any = None,
     outline_llm: BaseChatModel | None = None,
     reviewer_llm: BaseChatModel | None = None,
+    guardrail_llm: BaseChatModel | None = None,
 ):
     pub = publisher or FakePublisher()
     store = memory_store or SqliteMemoryStore("memory.db")
     if outline_llm is None or reviewer_llm is None:
         raise ValueError("outline_llm and reviewer_llm are required; the single workflow never skips outline or review")
+    if guardrail_llm is None:
+        raise ValueError("guardrail_llm is required; guardrails never default to passed")
     authorized_dispatch_ids: set[str] = set()
     builder = StateGraph(WorkflowState)
     builder.add_node("load_memory", traced_node("node.load_memory", partial(load_memory_node, store=store)))
+    builder.add_node("input_guardrail", traced_node("node.input_guardrail", partial(input_guardrail_node, llm=guardrail_llm)))
     builder.add_node("supervisor", traced_node("node.supervisor", supervisor_node))
     builder.add_node("research", traced_node("node.research", build_research_wrapper(handlers=research_handlers, llm=research_llm)))
     builder.add_node("verified_sources", traced_node("node.verified_sources", verified_sources_node))
     builder.add_node("outline", traced_node("node.outline", partial(generate_outline, llm=outline_llm)))
     builder.add_node("angle_choice", traced_node("node.angle_choice", angle_choice_node))
+    builder.add_node("experience_guardrail", traced_node("node.experience_guardrail", partial(experience_guardrail_node, llm=guardrail_llm)))
     builder.add_node("writer", traced_node("node.writer", partial(writer_node, llm=llm)))
     builder.add_node("reviewer", traced_node("node.reviewer", partial(review_draft, llm=reviewer_llm)))
-    builder.add_node("output_guardrail", traced_node("node.output_guardrail", output_guardrail_node))
+    builder.add_node("output_guardrail", traced_node("node.output_guardrail", partial(output_guardrail_node, llm=guardrail_llm)))
     builder.add_node("approval", traced_node("node.approval", partial(approval_node, store=store)))
     builder.add_node("mark_pending", traced_node("node.mark_pending", partial(mark_pending_node, authorized_dispatch_ids=authorized_dispatch_ids)))
     builder.add_node("publish", traced_node("node.publish", partial(publish_node, publisher=pub, authorized_dispatch_ids=authorized_dispatch_ids)))
@@ -518,7 +539,8 @@ def build_workflow_graph(
     builder.add_node("invalid_route", traced_node("node.invalid_route", invalid_route_node))
     builder.add_node("save_memory", traced_node("node.save_memory", partial(save_memory_node, store=store)))
     builder.add_edge(START, "load_memory")
-    builder.add_conditional_edges("load_memory", route_after_load_memory, {"supervisor": "supervisor", "end": END})
+    builder.add_conditional_edges("load_memory", route_after_load_memory, {"input_guardrail": "input_guardrail", "end": END})
+    builder.add_conditional_edges("input_guardrail", route_after_input_guardrail, {"supervisor": "supervisor", "end": END})
     builder.add_conditional_edges(
         "supervisor",
         route_from_supervisor,
@@ -546,7 +568,8 @@ def build_workflow_graph(
         {"outline": "outline", "supervisor": "supervisor", "end": END},
     )
     builder.add_edge("outline", "angle_choice")
-    builder.add_conditional_edges("angle_choice", route_after_angle_choice, {"supervisor": "supervisor", "end": END})
+    builder.add_conditional_edges("angle_choice", route_after_angle_choice, {"experience_guardrail": "experience_guardrail", "supervisor": "supervisor", "end": END})
+    builder.add_conditional_edges("experience_guardrail", route_after_experience_guardrail, {"supervisor": "supervisor", "angle_choice": "angle_choice", "end": END})
     builder.add_edge("writer", "supervisor")
     builder.add_conditional_edges("reviewer", route_after_reviewer, {"supervisor": "supervisor", "end": END})
     builder.add_conditional_edges(

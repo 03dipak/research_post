@@ -14,6 +14,9 @@ def angle_choice_node(state: WorkflowState) -> dict[str, Any]:
     if not angles:
         return {"status": "failed", "error": "no angles available for selection", "next_action": "end"}
 
+    issues: list[str] = []
+    if state.get("angle_feedback"):
+        issues.append(str(state["angle_feedback"]))
     payload: dict[str, Any] = {
         "type": "angle_choice",
         "angles": angles,
@@ -22,7 +25,12 @@ def angle_choice_node(state: WorkflowState) -> dict[str, Any]:
             "Optionally include one line of your own experience to use in the post."
         ),
     }
-    issues: list[str] = []
+    if issues:
+        payload["issues"] = issues
+        payload["message"] = (
+            "Experience line was rejected. Pick an angle again, optionally with a different "
+            "single-line experience or no experience."
+        )
     for _ in range(2):
         decision = interrupt(payload)
         kind = decision.get("decision") if isinstance(decision, dict) else None
@@ -51,7 +59,7 @@ def angle_choice_node(state: WorkflowState) -> dict[str, Any]:
                     "angle_feedback": None,
                     "status": "running",
                     "error": None,
-                    "next_action": "supervisor",
+                    "next_action": "experience_guardrail",
                 }
             if experience_error:
                 issues = [experience_error]

@@ -42,7 +42,9 @@ def _build_user_prompt(state: WorkflowState) -> str:
         source_lines = [f"- {s.get('url', '')} | {s.get('title', '')} | {str(s.get('text', ''))[:300]}" for s in sources]
         sources_block = "\n".join(source_lines) if source_lines else "(no verified sources)"
         claim_rule = (
-            "No factual claims allowed. Do not include statistics, numbers presented as facts, or external URLs."
+            "No factual claims allowed. Do not include web statistics, numbers presented as web facts, "
+            "or external URLs. Numbers from the user's own experience line are allowed when stated as "
+            "the user's own claim."
             if outline.get("no_factual_claims")
             else "Use only facts supported by the accepted outline sources. Do not invent statistics or URLs."
         )

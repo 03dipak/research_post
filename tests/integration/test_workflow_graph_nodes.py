@@ -5,7 +5,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from research_post.memory.store import SqliteMemoryStore
 from research_post.services.publishing import FakePublisher
 from research_post.workflow.graph import build_workflow_graph
-from tests.conftest import FakeOutlineLLM, FakeReviewLLM
+from tests.conftest import FakeGuardrailLLM, FakeOutlineLLM, FakeReviewLLM
 
 
 class _FakeWriterLLM:
@@ -24,7 +24,7 @@ async def test_workflow_graph_contains_research_nodes(tmp_path):
             memory_store=SqliteMemoryStore(tmp_path / "mem.db"),
             research_handlers={"tavily": lambda q: []},
             outline_llm=FakeOutlineLLM(),
-            reviewer_llm=FakeReviewLLM(),
+            reviewer_llm=FakeReviewLLM(), guardrail_llm=FakeGuardrailLLM(),
         )
         g = graph.get_graph()
         nodes = set(g.nodes.keys())

@@ -13,6 +13,7 @@ from research_post.observability.tracing import (
 from research_post.services.publishing import FakePublisher
 from research_post.workflow.graph import build_workflow_graph
 from research_post.workflow.state import initial_workflow_state
+from tests.conftest import FakeGuardrailLLM
 
 
 class FakeSpan:
@@ -63,7 +64,7 @@ class FakeLangfuse:
 
 class FakeWriter:
     async def ainvoke(self, messages, config=None):
-        return AIMessage(content="POST")
+        return AIMessage(content="A clear practical draft with useful advice for teams and professionals.")
 
 
 class FakeOutline:
@@ -110,7 +111,7 @@ async def test_workflow_emits_named_spans_and_keeps_session(monkeypatch, tmp_pat
             research_handlers={"tavily": lambda q: [{"source": "tavily", "url": "https://example.com/a", "title": "A", "text": "t"}]},
             research_llm=lambda state: ("enough", "summary https://example.com/a"),
             outline_llm=FakeOutline(),
-            reviewer_llm=FakeReviewer(),
+            reviewer_llm=FakeReviewer(), guardrail_llm=FakeGuardrailLLM(),
         )
         config = workflow_trace_config(thread_id="thread-1", user_id="user-1")
         with bind_trace_context(user_id="user-1", session_id="thread-1"), observe_root_run(
@@ -194,7 +195,7 @@ async def test_resume_emits_spans_without_repeating_research(monkeypatch, tmp_pa
             research_handlers={"tavily": tavily},
             research_llm=lambda state: ("enough", "summary https://example.com/a"),
             outline_llm=FakeOutline(),
-            reviewer_llm=FakeReviewer(),
+            reviewer_llm=FakeReviewer(), guardrail_llm=FakeGuardrailLLM(),
         )
         config = workflow_trace_config(thread_id="thread-resume", user_id="user-r")
         with bind_trace_context(user_id="user-r", session_id="thread-resume"):
@@ -242,7 +243,7 @@ async def test_error_spans_record_exception_type_only(monkeypatch, tmp_path):
             research_handlers={"tavily": lambda q: [{"source": "tavily", "url": "https://example.com/a", "title": "A", "text": "t"}]},
             research_llm=lambda state: ("enough", "summary https://example.com/a"),
             outline_llm=FakeOutline(),
-            reviewer_llm=FakeReviewer(),
+            reviewer_llm=FakeReviewer(), guardrail_llm=FakeGuardrailLLM(),
         )
         config = workflow_trace_config(thread_id="thread-fail", user_id="user-f")
         with (
@@ -287,7 +288,7 @@ async def test_tracing_failure_does_not_break_workflow(monkeypatch, tmp_path):
             research_handlers={"tavily": lambda q: [{"source": "tavily", "url": "https://example.com/a", "title": "A", "text": "t"}]},
             research_llm=lambda state: ("enough", "summary https://example.com/a"),
             outline_llm=FakeOutline(),
-            reviewer_llm=FakeReviewer(),
+            reviewer_llm=FakeReviewer(), guardrail_llm=FakeGuardrailLLM(),
         )
         config = workflow_trace_config(thread_id="thread-2", user_id="user-2")
         with bind_trace_context(user_id="user-2", session_id="thread-2"):
