@@ -14,6 +14,7 @@ from research_post.memory.store import MemoryStore, SqliteMemoryStore
 from research_post.observability.tracing import traced_node
 from research_post.services.approval import apply_approval_decision
 from research_post.services.publishing import FakePublisher, Publisher, publish_approved_text
+from research_post.workflow.evidence import approval_evidence
 from research_post.workflow.nodes.angle_choice import angle_choice_node
 from research_post.workflow.nodes.memory import (
     load_memory_node,
@@ -187,6 +188,7 @@ def approval_node(state: WorkflowState, *, store: MemoryStore) -> dict[str, Any]
             "draft": state.get("draft", ""),
             "issues": guardrail.get("issues", []),
             "message": "Edit required: output guardrail failed",
+            **approval_evidence(state),
         }
         rejected_edit = (state.get("approval") or {}).get("edited_draft")
         if decision_from_state == "edit" and rejected_edit:
@@ -203,6 +205,7 @@ def approval_node(state: WorkflowState, *, store: MemoryStore) -> dict[str, Any]
                 "draft": state.get("draft", ""),
                 "issues": [],
                 "message": msg,
+                **approval_evidence(state),
             }
         )
 

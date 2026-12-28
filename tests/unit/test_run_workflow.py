@@ -1,6 +1,11 @@
 import stat
 
-from scripts.run_workflow import _decision_for_interrupt, _edit_in_editor, _prompt_choice
+from scripts.run_workflow import (
+    _decision_for_interrupt,
+    _edit_in_editor,
+    _print_interrupt,
+    _prompt_choice,
+)
 
 
 def test_prompt_choice_retries_until_valid(monkeypatch):
@@ -42,3 +47,34 @@ def test_decision_edit_cancel_asks_again(tmp_path, monkeypatch):
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
     decision = _decision_for_interrupt({"type": "approval_required", "draft": "hello"})
     assert decision == {"decision": "approved"}
+
+
+def test_approval_interrupt_prints_draft_sources_claims_and_review(capsys):
+    payload = {
+        "type": "approval_required",
+        "draft": "Claim text https://src.example/a",
+        "issues": [],
+        "sources": [
+            {"url": "https://src.example/a", "title": "A", "text": "Source text for claim."}
+        ],
+        "claims": [
+            {
+                "claim": "Claim text https://src.example/a",
+                "sources": [
+                    {"url": "https://src.example/a", "title": "A", "text": "Source text for claim."}
+                ],
+            }
+        ],
+        "review": {"passed": True, "issues": [], "summary": "looks good"},
+    }
+    _print_interrupt(payload)
+    out = capsys.readouterr().out
+    assert "Sources for this draft:" in out
+    assert "https://src.example/a | A" in out
+    assert "text: Source text for claim." in out
+    assert "Claims and source text:" in out
+    assert "claim: Claim text https://src.example/a" in out
+    assert "source https://src.example/a: Source text for claim." in out
+    assert "Reviewer verdict:" in out
+    assert "passed: True" in out
+    assert "summary: looks good" in out

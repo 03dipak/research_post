@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import re
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -11,13 +10,8 @@ from langchain_core.runnables import RunnableConfig
 from research_post.observability.tracing import observe_span
 from research_post.prompts.reviewer import SYSTEM_PROMPT, build_prompt
 from research_post.workflow.chat_graph import message_text
+from research_post.workflow.evidence import STAT_RE, URL_RE
 from research_post.workflow.state import ReviewVerdict, WorkflowState
-
-URL_RE = re.compile(r"https?://[^\s)\],}\"'>]+")
-STAT_RE = re.compile(
-    r"(?<!\w)(?:\d+(?:[.,]\d+)?%|\d+(?:[.,]\d+)?\s*(?:percent|million|billion|thousand|k\b|x\b|users?|companies|people|studies|posts?|articles?|hours?|days?|weeks?|months?|years?))(?!\w)",
-    re.IGNORECASE,
-)
 
 
 def _sources_for_state(state: WorkflowState) -> list[dict[str, object]]:

@@ -94,6 +94,33 @@ async def test_case1_normal_path_to_one_publish(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_approval_shows_only_draft_sources_claims_and_review(tmp_path):
+    search = CountingSearch([
+        {"source": "tavily", "url": "https://src.example/a", "title": "A", "text": "Agents reduce review time by 30%."},
+        {"source": "tavily", "url": "https://other.example/b", "title": "B", "text": "Unrelated coffee note."},
+    ])
+    outline = FakeLLM([_angles_json(["A1", "A2"], urls=["https://src.example/a"])])
+    writer = FakeLLM(["Agents reduce review time by 30%. https://src.example/a\nTeams can adopt this today."])
+    reviewer = FakeLLM([_review_json(True, summary="Grounded in the draft source")])
+    pub = FakePublisher()
+    async with AsyncSqliteSaver.from_conn_string(str(tmp_path / "wf.db")) as saver:
+        await saver.setup()
+        graph = build_workflow_graph(checkpointer=saver, llm=writer, publisher=pub, memory_store=SqliteMemoryStore(tmp_path/"mem.db"), research_handlers={"tavily": search}, research_llm=lambda s, config=None: ("enough", "summary https://src.example/a"), outline_llm=outline, reviewer_llm=reviewer)
+        cfg = {"configurable": {"thread_id": "approval-view"}}
+        await _run(graph, cfg, _initial())
+        chunks = await _run(graph, cfg, Command(resume={"decision": "accept", "angle_index": 0}))
+        intr = await _interrupt(chunks)
+    assert intr["type"] == "approval_required"
+    assert [s["url"] for s in intr["sources"]] == ["https://src.example/a"]
+    assert intr["sources"][0]["text"] == "Agents reduce review time by 30%."
+    assert intr["claims"][0]["claim"].startswith("Agents reduce review time by 30%.")
+    assert intr["claims"][0]["sources"][0]["url"] == "https://src.example/a"
+    assert intr["claims"][0]["sources"][0]["text"] == "Agents reduce review time by 30%."
+    assert intr["review"] == {"passed": True, "issues": [], "summary": "Grounded in the draft source"}
+    assert "https://other.example/b" not in str(intr)
+
+
+@pytest.mark.asyncio
 async def test_case2_no_sources_fail_and_continue_with_no_factual_claims(tmp_path):
     # fail path
     search = CountingSearch([])

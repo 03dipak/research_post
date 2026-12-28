@@ -118,6 +118,29 @@ def _print_interrupt(payload: dict) -> None:
         if rejected:
             print("\nRejected edit:\n")
             print(rejected)
+        print("\nSources for this draft:")
+        sources = payload.get("sources") or []
+        if not sources:
+            print("- (none)")
+        for source in sources:
+            print(f"- {source.get('url')} | {source.get('title')}")
+            print(f"  text: {source.get('text')}")
+        print("\nClaims and source text:")
+        claims = payload.get("claims") or []
+        if not claims:
+            print("- (none)")
+        for item in claims:
+            print(f"- claim: {item.get('claim')}")
+            matched = item.get("sources") or []
+            if not matched:
+                print("  source: (no matching source text)")
+            for source in matched:
+                print(f"  source {source.get('url')}: {source.get('text')}")
+        review = payload.get("review") or {}
+        print("\nReviewer verdict:")
+        print(f"- passed: {review.get('passed')}")
+        print(f"- summary: {review.get('summary')}")
+        print(f"- issues: {review.get('issues') or []}")
 
 
 async def _run() -> int:
