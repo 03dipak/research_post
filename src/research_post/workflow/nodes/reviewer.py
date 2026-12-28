@@ -10,7 +10,7 @@ from langchain_core.runnables import RunnableConfig
 from research_post.observability.tracing import observe_span
 from research_post.prompts.reviewer import SYSTEM_PROMPT, build_prompt
 from research_post.workflow.chat_graph import message_text
-from research_post.workflow.evidence import STAT_RE, URL_RE
+from research_post.workflow.evidence import STAT_RE, URL_RE, experience_claim_issues
 from research_post.workflow.state import ReviewVerdict, WorkflowState
 
 
@@ -53,6 +53,7 @@ def find_unsupported_claims(
             continue
         if stat.lower() not in source_text.lower():
             issues.append(f"unsupported statistic not found in verified sources: {stat}")
+    issues.extend(experience_claim_issues(draft, user_experience))
     return issues
 
 

@@ -465,7 +465,7 @@ async def test_reviewer_rejects_invented_stat_even_when_llm_says_passed(tmp_path
 async def test_user_experience_from_angle_choice_reaches_writer(tmp_path):
     search = CountingSearch([{"source":"tavily","url":"https://src.example/a","title":"A","text":"fact 1"}])
     outline = FakeLLM([_angles_json(["A1","A2"], urls=["https://src.example/a"])])
-    writer = FakeLLM(["A clear practical post citing https://src.example/a for teams."])
+    writer = FakeLLM(["I cut review time in half after adding agent checks. https://src.example/a"])
     reviewer = FakeLLM([_review_json(True)])
     pub = FakePublisher()
     experience = "I cut review time in half after adding agent checks"

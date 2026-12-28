@@ -13,6 +13,9 @@ STAT_RE = re.compile(
 _WORD_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9'_-]*")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 _BULLET_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s*")
+_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}(?:\s+|$)")
+_FIRST_PERSON_RE = re.compile(r"\b(?:I|I'm|I've|I'd|I'll|my|me|mine)\b", re.IGNORECASE)
+_ROLE_PREFIX_RE = re.compile(r"^\s*(?:as\s+an?|in\s+my\s+role\s+as)\b", re.IGNORECASE)
 _STOPWORDS = {
     "about",
     "after",
@@ -83,12 +86,38 @@ def draft_sources(state: WorkflowState) -> list[dict[str, Any]]:
     return [s for s in source_list if str(s.get("url")) in allowed]
 
 
-def _tokens(text: str) -> set[str]:
+def meaningful_tokens(text: str) -> set[str]:
     return {
         token.lower()
         for token in _WORD_RE.findall(text)
         if len(token) >= 4 and token.lower() not in _STOPWORDS
     }
+
+
+def _tokens(text: str) -> set[str]:
+    return meaningful_tokens(text)
+
+
+def _is_bare_role(experience: str) -> bool:
+    text = (experience or "").strip()
+    if not text or _FIRST_PERSON_RE.search(text):
+        return False
+    words = re.findall(r"[A-Za-z][A-Za-z0-9'/-]*", text)
+    return 0 < len(words) <= 4
+
+
+def experience_claim_issues(draft: str, user_experience: str | None) -> list[str]:
+    experience = (user_experience or "").strip()
+    if not experience:
+        return []
+    issues: list[str] = []
+    experience_tokens = meaningful_tokens(experience)
+    draft_tokens = meaningful_tokens(draft or "")
+    if experience_tokens and not (experience_tokens & draft_tokens):
+        issues.append("provided user experience is missing from draft")
+    if _is_bare_role(experience) and _FIRST_PERSON_RE.search(draft or ""):
+        issues.append("invented experience activity or opinion beyond bare role")
+    return issues
 
 
 def _matching_sources(claim: str, sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -115,11 +144,34 @@ def _matching_sources(claim: str, sources: list[dict[str, Any]]) -> list[dict[st
     return [source for score, source in scored if score == best][:2]
 
 
-def build_claims(draft: str, sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _is_own_experience(claim: str, user_experience: str) -> bool:
+    if not (user_experience or "").strip():
+        return False
+    claim_lower = claim.lower()
+    if "my experience" in claim_lower or "own experience" in claim_lower:
+        return True
+    experience_tokens = _tokens(user_experience)
+    claim_tokens = _tokens(claim)
+    if not experience_tokens or not (experience_tokens & claim_tokens):
+        return False
+    if experience_tokens <= claim_tokens:
+        return True
+    if _FIRST_PERSON_RE.search(claim):
+        return True
+    return bool(_ROLE_PREFIX_RE.match(claim))
+
+
+def build_claims(
+    draft: str,
+    sources: list[dict[str, Any]],
+    user_experience: str = "",
+) -> list[dict[str, Any]]:
     claims: list[dict[str, Any]] = []
     for part in _SENTENCE_SPLIT_RE.split(draft or ""):
+        if _HEADING_RE.match(part):
+            continue
         claim = _BULLET_RE.sub("", part).strip()
-        if not claim:
+        if not claim or _is_own_experience(claim, user_experience):
             continue
         matched = _matching_sources(claim, sources)
         claims.append(
@@ -149,6 +201,10 @@ def approval_evidence(state: WorkflowState) -> dict[str, Any]:
             }
             for source in sources
         ],
-        "claims": build_claims(str(state.get("draft") or ""), sources),
+        "claims": build_claims(
+            str(state.get("draft") or ""),
+            sources,
+            str(state.get("user_experience") or ""),
+        ),
         "review": state.get("review"),
     }

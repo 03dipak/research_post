@@ -870,3 +870,35 @@ async def test_p6_structural_headings_and_experience_prompt_rules():
     assert "Headings" in system_prompt
     assert "list introductions" in system_prompt
     assert "must use it naturally" in system_prompt
+
+
+@pytest.mark.asyncio
+async def test_p6_output_code_check_blocks_missing_or_invented_bare_role_experience():
+    llm = FakeGuardrailLLM([{"passed": True, "issues": []}])
+    missing = await run_output_guardrail(
+        _output_state(
+            draft="Clear checklists help teams review work faster with fewer mistakes.",
+            sources=[],
+            allowed_urls=[],
+            experience="as lab technician",
+            no_factual_claims=True,
+        ),
+        llm=llm,
+    )
+    assert missing["passed"] is False
+    assert missing["llm_called"] is False
+    assert any("missing" in issue for issue in missing["issues"])
+
+    invented = await run_output_guardrail(
+        _output_state(
+            draft="As a lab technician, I closely follow how sample tracking tools reduce errors.",
+            sources=[],
+            allowed_urls=[],
+            experience="as lab technician",
+            no_factual_claims=True,
+        ),
+        llm=llm,
+    )
+    assert invented["passed"] is False
+    assert invented["llm_called"] is False
+    assert any("invented experience" in issue for issue in invented["issues"])

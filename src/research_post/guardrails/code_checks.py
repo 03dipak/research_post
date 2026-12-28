@@ -4,7 +4,7 @@ import re
 from typing import Any, TypedDict
 from urllib.parse import unquote, urlparse
 
-from research_post.workflow.evidence import STAT_RE, URL_RE
+from research_post.workflow.evidence import STAT_RE, URL_RE, experience_claim_issues
 
 MAX_CHECK_RETRIES = 2
 MAX_HASHTAGS = 5
@@ -191,6 +191,7 @@ def output_code_check(
         "length": False,
         "hashtags": False,
         "stats": False,
+        "experience": False,
     }
     text = draft or ""
 
@@ -264,6 +265,12 @@ def output_code_check(
         issues.extend(dict.fromkeys(stat_issues))
     else:
         checks["stats"] = True
+
+    experience_issues = experience_claim_issues(text, user_experience)
+    if experience_issues:
+        issues.extend(experience_issues)
+    else:
+        checks["experience"] = True
 
     single_blog_vendor = False
     if len(sources) == 1:

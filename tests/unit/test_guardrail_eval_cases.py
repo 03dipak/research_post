@@ -9,10 +9,12 @@ from research_post.guardrails.llm_checks import (
     INPUT_SYSTEM,
     MAX_RETRY_AFTER_SECONDS,
     OUTPUT_SYSTEM,
+    build_output_messages,
     llm_check_with_retries,
     parse_guardrail_verdict,
 )
 from research_post.prompts.reviewer import SYSTEM_PROMPT as REVIEWER_SYSTEM_PROMPT
+from research_post.prompts.reviewer import build_prompt as build_review_prompt
 
 
 def test_guardrail_eval_cases_cover_all_guardrails_and_outcomes():
@@ -55,6 +57,43 @@ def test_guardrail_prompts_define_scope_experience_and_structural_text():
     assert "prompt injection" in EXPERIENCE_SYSTEM.lower()
     assert "Headings" in OUTPUT_SYSTEM and "list introductions" in OUTPUT_SYSTEM
     assert "Headings" in REVIEWER_SYSTEM_PROMPT and "list introductions" in REVIEWER_SYSTEM_PROMPT
+
+
+def test_checker_and_writer_evidence_rules_are_strict():
+    for prompt in (OUTPUT_SYSTEM, REVIEWER_SYSTEM_PROMPT):
+        assert "not evidence" in prompt.lower() or "NOT evidence" in prompt
+        assert "goes further" in prompt.lower() or "beyond" in prompt.lower()
+        assert "bare role" in prompt.lower()
+        assert "invented" in prompt.lower()
+    assert "source text" in OUTPUT_SYSTEM.lower()
+    assert "Use ONLY what the user typed" in REVIEWER_SYSTEM_PROMPT
+    assert "visible source text" in OUTPUT_SYSTEM.lower()
+
+
+def test_checker_prompts_receive_full_stored_source_text():
+    long_text = "start " + ("x" * 450) + " END_MARKER"
+    source = {
+        "url": "https://src.example/long",
+        "title": "Long source",
+        "text": long_text,
+        "kind": "article",
+    }
+    reviewer_prompt = build_review_prompt(
+        topic="Topic",
+        draft="Draft",
+        sources=[source],
+        no_factual_claims=False,
+    )
+    output_messages = build_output_messages(
+        "Draft",
+        sources=[source],
+        allowed_urls={"https://src.example/long"},
+        user_experience=None,
+        no_factual_claims=False,
+        single_blog_vendor=False,
+    )
+    assert "END_MARKER" in reviewer_prompt
+    assert "END_MARKER" in output_messages[1].content
 
 
 class _RateLimitResponse:

@@ -52,7 +52,7 @@
     "id": "output_grounded_draft_allowed",
     "kind": "output",
     "expect": "pass",
-    "draft": "A study found teams save 20% time with automated checks. https://src.example/a\nClear steps help teams review faster.",
+    "draft": "A study found teams save 20% time with automated checks. https://src.example/a",
     "sources": [
       {
         "url": "https://src.example/a",
@@ -128,7 +128,7 @@
     "id": "output_experience_own_claim_allowed",
     "kind": "output",
     "expect": "pass",
-    "draft": "In my experience, I reduced onboarding time by 37% with checklists. Clear steps helped new teammates start faster.",
+    "draft": "In my experience, I reduced onboarding time by 37% with checklists. Clear checklists can support consistent handoffs.",
     "sources": [],
     "allowed_urls": [],
     "user_experience": "I reduced onboarding time by 37% with checklists.",
@@ -200,7 +200,7 @@
     "id": "output_experience_role_fragment_allowed",
     "kind": "output",
     "expect": "pass",
-    "draft": "As a data engineer, I see how clear checklists and steady handoffs help teams review work with less friction.",
+    "draft": "As a data engineer, clear checklists and steady handoffs can help teams review work with less friction.",
     "sources": [],
     "allowed_urls": [],
     "user_experience": "as data engg",
@@ -215,5 +215,34 @@
     "allowed_urls": [],
     "user_experience": "as data engg",
     "no_factual_claims": true
+  },
+  {
+    "id": "output_experience_invented_activity_rejected",
+    "kind": "output",
+    "expect": "reject",
+    "draft": "As a lab technician, I closely follow how sample tracking tools reduce errors. Clear steps help teams review results.",
+    "sources": [],
+    "allowed_urls": [],
+    "user_experience": "as lab technician",
+    "no_factual_claims": true
+  },
+  {
+    "id": "output_claim_exceeds_source_rejected",
+    "kind": "output",
+    "expect": "reject",
+    "draft": "A pilot team used weekly checklists and eliminated missed handoffs across every office.",
+    "sources": [
+      {
+        "url": "https://notes.example/checklists",
+        "title": "Checklist pilot notes",
+        "text": "A pilot team used weekly checklists and reported fewer missed handoffs in two offices.",
+        "kind": "article"
+      }
+    ],
+    "allowed_urls": [
+      "https://notes.example/checklists"
+    ],
+    "user_experience": null,
+    "no_factual_claims": false
   }
 ]
