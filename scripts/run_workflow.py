@@ -62,6 +62,13 @@ def _print_research(values: dict) -> None:
     print(f"- failed_sources: {research.get('failed_sources') or []}")
 
 
+def _print_research_once(values: dict, printed: bool) -> bool:
+    if printed:
+        return True
+    _print_research(values)
+    return True
+
+
 def _edit_in_editor(initial_text: str) -> str | None:
     editor = os.environ.get("EDITOR") or "nano"
     fd, path = tempfile.mkstemp(prefix="research_post_draft_", suffix=".md")
@@ -228,6 +235,7 @@ async def _run() -> int:
                     research_config={"enabled_sources": [name for name, on in [("tavily", settings.tavily_enabled), ("hn", settings.hn_enabled), ("devto", settings.devto_enabled)] if on]},
                 )
 
+            research_printed = False
             while True:
                 interrupted: dict | None = None
                 with observe_root_run(name="workflow.run", settings=settings, user_id=user_id, session_id=thread_id, metadata={"component": "workflow"}):
@@ -236,7 +244,7 @@ async def _run() -> int:
                             payload = chunk["__interrupt__"][0].value
                             interrupted = payload if isinstance(payload, dict) else {"value": payload}
                             current = await graph.aget_state(config)
-                            _print_research(current.values)
+                            research_printed = _print_research_once(current.values, research_printed)
                             _print_interrupt(interrupted)
                 if interrupted is None:
                     break
@@ -244,7 +252,7 @@ async def _run() -> int:
 
         final = await graph.aget_state(config)
         values = final.values
-        _print_research(values)
+        research_printed = _print_research_once(values, research_printed)
         print("\n== Result ==")
         print(f"status={values.get('status')}")
         print(f"publish={values.get('publish')}")

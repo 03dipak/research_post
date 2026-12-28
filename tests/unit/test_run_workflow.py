@@ -4,6 +4,7 @@ from scripts.run_workflow import (
     _decision_for_interrupt,
     _edit_in_editor,
     _print_interrupt,
+    _print_research_once,
     _prompt_choice,
 )
 
@@ -78,3 +79,23 @@ def test_approval_interrupt_prints_draft_sources_claims_and_review(capsys):
     assert "Reviewer verdict:" in out
     assert "passed: True" in out
     assert "summary: looks good" in out
+
+
+def test_research_summary_is_printed_once(capsys):
+    values = {
+        "research": {
+            "status": "ok",
+            "sources": [{"url": "https://src.example/a"}],
+            "enabled_sources": ["tavily"],
+            "source_reports": [{"source": "tavily", "status": "ok", "count": 1, "error": None}],
+            "warnings": [],
+            "failed_sources": [],
+        }
+    }
+    printed = _print_research_once(values, False)
+    printed = _print_research_once(values, printed)
+    printed = _print_research_once(values, printed)
+    assert printed is True
+    out = capsys.readouterr().out
+    assert out.count("Research:") == 1
+    assert out.count("- status: ok") == 1
