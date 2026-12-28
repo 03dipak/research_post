@@ -43,10 +43,19 @@ def test_trace_config_toggles_langfuse():
     off = Settings(gemini_api_key="test", langfuse_secret_key="", langfuse_public_key="")
     assert "callbacks" not in trace_config("t1", off)
 
+    keys_no_flag = Settings(
+        gemini_api_key="test",
+        langfuse_secret_key="secret",
+        langfuse_public_key="public",
+        langfuse_enabled=False,
+    )
+    assert "callbacks" not in trace_config("t1", keys_no_flag)
+
     on = Settings(
         gemini_api_key="test",
         langfuse_secret_key="secret",
         langfuse_public_key="public",
+        langfuse_enabled=True,
     )
     config = trace_config("t1", on)
     assert config["metadata"] == {"langfuse_session_id": "t1"}

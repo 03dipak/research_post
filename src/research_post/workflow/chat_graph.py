@@ -5,7 +5,6 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_groq import ChatGroq
-from langfuse.langchain import CallbackHandler
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from pydantic import SecretStr
@@ -79,7 +78,9 @@ def trace_config(thread_id: str, settings: Settings | None = None) -> dict[str, 
         "configurable": {"thread_id": thread_id},
         "metadata": {"langfuse_session_id": thread_id},
     }
-    if cfg.langfuse_enabled:
+    if cfg.langfuse_enabled and cfg.langfuse_public_key and cfg.langfuse_secret_key:
+        from langfuse.langchain import CallbackHandler
+
         config["callbacks"] = [CallbackHandler(public_key=cfg.langfuse_public_key)]
     return config
 

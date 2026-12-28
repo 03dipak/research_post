@@ -64,7 +64,7 @@ def test_api_base_url_rejects_wildcard_bind_address(make_settings):
 @pytest.mark.parametrize(
     "overrides,var",
     [
-        ({"langfuse_secret_key": "s", "langfuse_public_key": "p", "langfuse_base_url": "ftp://example.test"}, "LANGFUSE_BASE_URL"),
+        ({"langfuse_enabled": True, "langfuse_secret_key": "s", "langfuse_public_key": "p", "langfuse_base_url": "ftp://example.test"}, "LANGFUSE_BASE_URL"),
         ({"search_mcp_enabled": True, "search_mcp_url": "ftp://example.test"}, "SEARCH_MCP_URL"),
         ({"linkedin_mcp_enabled": True, "linkedin_mcp_url": "ftp://example.test"}, "LINKEDIN_MCP_URL"),
     ],

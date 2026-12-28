@@ -64,6 +64,46 @@ def no_real_llm(monkeypatch):
     monkeypatch.setattr(chat_titles, "make_llm", lambda settings=None: fake)
 
 
+@pytest.fixture(autouse=True)
+def disable_langfuse(monkeypatch):
+    monkeypatch.setenv("LANGFUSE_ENABLED", "false")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "")
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "")
+    from research_post.config import get_settings
+    get_settings.cache_clear()
+    from research_post.observability.tracing import reset_tracing_for_tests
+    reset_tracing_for_tests()
+    yield
+    reset_tracing_for_tests()
+    get_settings.cache_clear()
+
+
+async def drive_to_approval(graph, config, payload):
+    """Drive P5 graph through angle/no-source interrupts until approval interrupt."""
+    from langgraph.types import Command
+    current = payload
+    last_chunks = []
+    for _ in range(20):
+        chunks = []
+        async for chunk in graph.astream(current, config, stream_mode="updates"):
+            chunks.append(chunk)
+        last_chunks = chunks
+        intr = None
+        for c in chunks:
+            if "__interrupt__" in c:
+                intr = c["__interrupt__"][0].value
+        if not isinstance(intr, dict):
+            return chunks
+        if intr.get("type") == "angle_choice":
+            current = Command(resume={"decision": "accept", "angle_index": 0})
+            continue
+        if intr.get("type") == "research_no_sources":
+            current = Command(resume={"choice": "continue"})
+            continue
+        return chunks
+    return last_chunks
+
+
 @pytest_asyncio.fixture
 async def graph_env():
     conn = await aiosqlite.connect(":memory:")

@@ -56,13 +56,10 @@ class Settings(BaseSettings):
     search_mcp_url: str = ""
     linkedin_mcp_url: str = ""
 
+    langfuse_enabled: bool = False
     langfuse_secret_key: str = ""
     langfuse_public_key: str = ""
     langfuse_base_url: str = "https://cloud.langfuse.com"
-
-    @property
-    def langfuse_enabled(self) -> bool:
-        return bool(self.langfuse_secret_key and self.langfuse_public_key)
 
     def validate_urls(self) -> None:
         _check_http_url("API_BASE_URL", self.api_base_url, reject_wildcard=True)
@@ -98,8 +95,4 @@ def _check_db_url(name: str, value: str) -> None:
 def get_settings() -> Settings:
     settings = Settings()
     settings.validate_urls()
-    if settings.langfuse_enabled:
-        from langfuse import get_client
-
-        get_client()
     return settings

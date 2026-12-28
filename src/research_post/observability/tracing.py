@@ -50,7 +50,7 @@ _CLIENT_KEY: tuple[str, str, str] | None = None
 
 def is_tracing_enabled(settings: Settings | None = None) -> bool:
     cfg = settings or get_settings()
-    return cfg.langfuse_enabled
+    return bool(cfg.langfuse_enabled and cfg.langfuse_public_key and cfg.langfuse_secret_key)
 
 
 def resolve_user_id(cli_user_id: str | None, settings: Settings | None = None) -> str:
