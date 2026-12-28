@@ -10,6 +10,7 @@ from research_post.research.graph import (
     dedup_and_limit,
     ok_result,
     run_research,
+    summarize_source_reports,
 )
 from research_post.services.publishing import FakePublisher
 from research_post.workflow.graph import build_workflow_graph
@@ -145,6 +146,26 @@ def test_normal_research_collects_verified_sources():
     assert len({s["source"] for s in out["sources"]}) == 3
     assert calls == {"tavily": 1, "hn": 1, "devto": 1}
     assert out["summary"]
+
+
+def test_empty_source_without_failures_is_ok_not_partial():
+    def tavily(q):
+        return [ok_result("tavily", "https://tavily.com/a", "A")]
+
+    def hn(q):
+        return []
+
+    out = run_research(
+        topic="LangGraph",
+        enabled_sources=["tavily", "hn"],
+        pasted_links=[],
+        handlers={"tavily": tavily, "hn": hn},
+        llm=lambda s: ("enough", "summary https://tavily.com/a"),
+    )
+    assert out["status"] == "ok"
+    assert out["failed_sources"] == []
+    reports = {r["source"]: r["status"] for r in summarize_source_reports(out["enabled_sources"], out["source_reports"])}
+    assert reports == {"tavily": "ok", "hn": "empty"}
 
 
 def test_tavily_429_continues_with_hn_devto():

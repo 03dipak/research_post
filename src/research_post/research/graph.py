@@ -235,7 +235,13 @@ def verify_node(state: ResearchState) -> dict[str, Any]:
             verified.append(r["source"])
     if not verified:
         return {"status": "no_sources", "action": "no_sources", "warnings": [*state["warnings"], "NO VERIFIED SOURCES"]}
-    status: ResearchStatus = "ok" if len(verified) == len(set(state["enabled_sources"])) else "partial"
+    missing = set(state["enabled_sources"]) - set(verified)
+    failed = {
+        report["source"]
+        for report in state.get("source_reports", [])
+        if report.get("status") == "failed"
+    }
+    status: ResearchStatus = "partial" if missing & failed else "ok"
     return {"status": status, "action": "summarize"}
 
 
