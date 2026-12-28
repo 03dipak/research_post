@@ -281,7 +281,11 @@ def _decision_for_interrupt(payload: object) -> dict:
                 if not (0 <= index < len(angles)):
                     print("invalid index")
                     continue
-                return {"decision": "accept", "angle_index": index}
+                experience = input("Your own experience (optional, one line): ").strip()
+                decision = {"decision": "accept", "angle_index": index}
+                if experience:
+                    decision["experience"] = experience
+                return decision
             feedback = input("Feedback for outline (required): ").strip()
             if not feedback:
                 print("feedback required")

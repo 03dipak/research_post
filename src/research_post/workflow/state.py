@@ -101,6 +101,7 @@ class WorkflowState(TypedDict):
     no_factual_claims: bool
     angles: list[OutlineAngle]
     accepted_outline: AcceptedOutline | None
+    user_experience: str | None
     angle_feedback: str | None
     angle_reject_count: int
     max_angle_rejections: int
@@ -140,6 +141,7 @@ def initial_workflow_state(
         "no_factual_claims": False,
         "angles": [],
         "accepted_outline": None,
+        "user_experience": None,
         "angle_feedback": None,
         "angle_reject_count": 0,
         "max_angle_rejections": max_angle_rejections,

@@ -458,3 +458,48 @@ async def test_reviewer_rejects_invented_stat_even_when_llm_says_passed(tmp_path
     # first LLM said passed but deterministic check should have failed it
     assert len(writer.calls) == 2
     assert "85%" not in final.values["draft"]
+
+
+@pytest.mark.asyncio
+async def test_user_experience_from_angle_choice_reaches_writer(tmp_path):
+    search = CountingSearch([{"source":"tavily","url":"https://src.example/a","title":"A","text":"fact 1"}])
+    outline = FakeLLM([_angles_json(["A1","A2"], urls=["https://src.example/a"])])
+    writer = FakeLLM(["POST citing https://src.example/a"])
+    reviewer = FakeLLM([_review_json(True)])
+    pub = FakePublisher()
+    experience = "I cut review time in half after adding agent checks"
+    async with AsyncSqliteSaver.from_conn_string(str(tmp_path / "wf.db")) as saver:
+        await saver.setup()
+        graph = build_workflow_graph(checkpointer=saver, llm=writer, publisher=pub, memory_store=SqliteMemoryStore(tmp_path/"mem.db"), research_handlers={"tavily": search}, research_llm=lambda s, config=None: ("enough", "summary https://src.example/a"), outline_llm=outline, reviewer_llm=reviewer)
+        cfg = {"configurable": {"thread_id": "experience"}}
+        await _run(graph, cfg, _initial())
+        chunks = await _run(graph, cfg, Command(resume={"decision": "accept", "angle_index": 0, "experience": experience}))
+        intr = await _interrupt(chunks)
+        values = (await graph.aget_state(cfg)).values
+    assert intr["type"] == "approval_required"
+    assert values["user_experience"] == experience
+    assert len(writer.calls) == 1
+    writer_prompt = writer.calls[0][1].content
+    assert "User's own experience" in writer_prompt
+    assert experience in writer_prompt
+
+
+@pytest.mark.asyncio
+async def test_angle_choice_rejects_multiline_experience(tmp_path):
+    search = CountingSearch([{"source":"tavily","url":"https://src.example/a","title":"A","text":"fact 1"}])
+    outline = FakeLLM([_angles_json(["A1","A2"], urls=["https://src.example/a"])])
+    writer = FakeLLM(["POST citing https://src.example/a"])
+    reviewer = FakeLLM([_review_json(True)])
+    pub = FakePublisher()
+    async with AsyncSqliteSaver.from_conn_string(str(tmp_path / "wf.db")) as saver:
+        await saver.setup()
+        graph = build_workflow_graph(checkpointer=saver, llm=writer, publisher=pub, memory_store=SqliteMemoryStore(tmp_path/"mem.db"), research_handlers={"tavily": search}, research_llm=lambda s, config=None: ("enough", "summary https://src.example/a"), outline_llm=outline, reviewer_llm=reviewer)
+        cfg = {"configurable": {"thread_id": "experience-multiline"}}
+        await _run(graph, cfg, _initial())
+        chunks = await _run(graph, cfg, Command(resume={"decision": "accept", "angle_index": 0, "experience": "line one\nline two"}))
+        intr = await _interrupt(chunks)
+        values = (await graph.aget_state(cfg)).values
+    assert intr["type"] == "angle_choice"
+    assert intr["issues"] == ["experience must be a single line"]
+    assert values["accepted_outline"] is None
+    assert writer.calls == []

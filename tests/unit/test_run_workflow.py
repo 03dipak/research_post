@@ -99,3 +99,34 @@ def test_research_summary_is_printed_once(capsys):
     out = capsys.readouterr().out
     assert out.count("Research:") == 1
     assert out.count("- status: ok") == 1
+
+
+def test_angle_decision_collects_optional_experience(monkeypatch):
+    answers = iter(["pick", "0", "I learned this from my own team"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    decision = _decision_for_interrupt(
+        {
+            "type": "angle_choice",
+            "angles": [
+                {"title": "A", "rationale": "r", "source_urls": []},
+                {"title": "B", "rationale": "r", "source_urls": []},
+            ],
+        }
+    )
+    assert decision == {
+        "decision": "accept",
+        "angle_index": 0,
+        "experience": "I learned this from my own team",
+    }
+
+
+def test_angle_decision_allows_blank_experience(monkeypatch):
+    answers = iter(["pick", "0", ""])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    decision = _decision_for_interrupt(
+        {
+            "type": "angle_choice",
+            "angles": [{"title": "A", "rationale": "r", "source_urls": []}],
+        }
+    )
+    assert decision == {"decision": "accept", "angle_index": 0}

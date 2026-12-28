@@ -17,7 +17,10 @@ def angle_choice_node(state: WorkflowState) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "type": "angle_choice",
         "angles": angles,
-        "message": "Choose an angle by index, or reject all with feedback.",
+        "message": (
+            "Choose an angle by index, or reject all with feedback. "
+            "Optionally include one line of your own experience to use in the post."
+        ),
     }
     issues: list[str] = []
     for _ in range(2):
@@ -25,7 +28,17 @@ def angle_choice_node(state: WorkflowState) -> dict[str, Any]:
         kind = decision.get("decision") if isinstance(decision, dict) else None
         if kind == "accept":
             index = decision.get("angle_index")
-            if isinstance(index, int) and 0 <= index < len(angles):
+            raw_experience = decision.get("experience", decision.get("user_experience"))
+            experience: str | None = None
+            experience_error: str | None = None
+            if raw_experience is not None:
+                if not isinstance(raw_experience, str):
+                    experience_error = "experience must be a single line of text"
+                elif "\n" in raw_experience or "\r" in raw_experience:
+                    experience_error = "experience must be a single line"
+                else:
+                    experience = raw_experience.strip() or None
+            if isinstance(index, int) and 0 <= index < len(angles) and not experience_error:
                 selected = angles[index]
                 return {
                     "accepted_outline": {
@@ -34,12 +47,16 @@ def angle_choice_node(state: WorkflowState) -> dict[str, Any]:
                         "rationale": selected["rationale"],
                         "no_factual_claims": bool(state.get("no_factual_claims")),
                     },
+                    "user_experience": experience,
                     "angle_feedback": None,
                     "status": "running",
                     "error": None,
                     "next_action": "supervisor",
                 }
-            issues = [f"invalid angle_index: {index!r}"]
+            if experience_error:
+                issues = [experience_error]
+            else:
+                issues = [f"invalid angle_index: {index!r}"]
         elif kind == "reject_all":
             feedback = (decision.get("feedback") or "").strip() if isinstance(decision, dict) else ""
             if not feedback:
@@ -59,6 +76,7 @@ def angle_choice_node(state: WorkflowState) -> dict[str, Any]:
                     "angle_reject_count": next_count,
                     "angle_feedback": feedback,
                     "accepted_outline": None,
+                    "user_experience": None,
                     "angles": [],
                     "status": "running",
                     "error": None,
